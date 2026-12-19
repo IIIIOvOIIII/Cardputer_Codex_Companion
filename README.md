@@ -4,9 +4,9 @@
 
 Cardputer Codex Companion turns an [M5Stack Cardputer](https://docs.m5stack.com/en/core/Cardputer) into a LAN-only Codex remote display, a programmable Bluetooth keyboard, and an optional wireless microphone for macOS.
 
-Current release: **1.3.5** (Factory) / **1.3.5l** (M5Launcher)
+[Launcher 1.3.7l Beta](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.3.7l) · [Factory 1.3.5](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.3.5) · [Firmware downloads and installer](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)
 
-**M5Launcher users must install the Beta Release.**
+**Keeping M5Launcher?** [Choose Upgrade or Fresh](#launcher-137l) before copying a file to your SD card. The Factory installer removes M5Launcher.
 
 **Recommended companion: [Type4Me](https://github.com/joewongjc/type4me).**
 
@@ -51,24 +51,26 @@ The firmware does not provide Internet or out-of-LAN Codex control.
 
 ## Firmware Installation
 
-### Choose an installation channel
+### Launcher 1.3.7l
 
-- M5Stack Cardputer and a data-capable USB-C cable.
-- **Factory 1.3.5 (recommended):** installs the official product partition
-  layout at offset `0x0`. It removes M5Launcher and resets Wi-Fi, PIN, keyboard
-  profiles, pets, onboarding state, and BLE pairing.
-- **Launcher 1.3.5l:** preserves M5Launcher and its flash layout. Update
-  M5Launcher to **2.8.0 or later**, then install
-  `Cardputer-Codex-Companion-1.3.5l-launcher.bin` through M5Launcher. Use
-  M5Launcher for later updates.
+Open **PMan** in M5Launcher 3.1.0. Look for Companion’s dedicated `assets` partition of type `data/SPIFFS`. Back up your device before changing any partition.
 
-Verify the downloaded files before flashing:
+| What you see in PMan | Download | In the Launcher SD menu |
+| --- | --- | --- |
+| Companion is installed and `assets` is at least **1,920 KiB** | [**Upgrade** · Keep existing data](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin) | Select **Update** for the existing app. This preserves pets and profiles. |
+| First installation and **no** `assets` partition | [**Fresh** · New installation](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin) | Select **Install**. Fresh writes the first sector and can overwrite existing pet data. |
 
-```bash
-shasum -a 256 -c 1.3.5-SHA256SUMS
-```
+**If you see `TOO SMALL`, stop before installing.** The 1.3.5l image could leave only 448 KiB. Upgrade reuses the existing partition without enlarging it. Back up the full flash and expand `assets` to **1,920 KiB** (`0x1E0000`) in PMan, keeping its start unchanged. Stop if any other partition would move or overlap, or if the existing partition is missing, shared or of the wrong type. Once the layout is correct, use **Upgrade**.
 
-### Factory 1.3.5 (recommended)
+1. Download only the file for your layout. Compare its SHA-256 with the matching filename in [1.3.7l-SHA256SUMS](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/1.3.7l-SHA256SUMS). On macOS, run `shasum -a 256` followed by the downloaded filename.
+2. Copy the file to the SD card. If **Update** is missing, put the upgrade file in a separate folder using the previous installation filename. Keep the original file. Avoid restoring an old backup over live data.
+3. After reboot, confirm **1.3.7l** and **STORAGE:READY** on the device status page.
+
+Use the SD menu for these images. Never flash either merged file directly over USB. The 2.8.0 allocation logic was checked in source only. See the [hardware verification report](docs/validation/launcher-310-assets-137l.md).
+
+### Factory 1.3.5
+
+**This removes M5Launcher** and resets Wi-Fi, PIN, keyboard profiles, pets, onboarding state and BLE pairing. Back up the device first.
 
 The simplest route is the
 [project Web Serial installer](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)
@@ -99,21 +101,6 @@ py -m esptool --chip esp32s3 `
 
 The Factory image deliberately leaves Wi-Fi configuration erased and replaces
 the whole previous flash layout, including M5Launcher.
-
-### Launcher 1.3.5l
-
-Update M5Launcher to **2.8.0 or later**, copy or download
-`Cardputer-Codex-Companion-1.3.5l-launcher.bin`, and install it from
-M5Launcher. The image contains the application plus one erased 4 KiB payload
-sector at the start of the declared `assets` SPIFFS partition. This lets
-M5Launcher create the 1,920 KiB storage partition while carrying no Wi-Fi
-configuration or user storage data.
-
-If the Cardputer shows `PARTITION ERROR`, its current Launcher layout has no
-compatible `assets` storage partition. Update/repartition through M5Launcher 2.8.0+
-and reinstall the Launcher artifact, or switch to Factory 1.3.5. A valid PIN
-will remain distinguishable in the Web console: partition incompatibility is
-reported as a storage error, not as `PIN incorrect`.
 
 ### State-preserving Factory upgrade
 
@@ -257,6 +244,8 @@ Machine Agent connectivity.
 
 Prerequisites include ESP-IDF 5.5.4, CMake, Python 3.11 with `uv`, Swift 6, Go, and NSIS.
 
+Build only the two Launcher images with `scripts/package_product_firmware.sh --launcher-only`.
+
 Run the complete public release gate:
 
 ```bash
@@ -277,7 +266,8 @@ The complete gate builds:
 
 - `dist/Cardputer-Codex-Companion-1.3.5-factory.bin`;
 - `dist/Cardputer-Codex-Companion-1.3.5-app.bin`;
-- `dist/Cardputer-Codex-Companion-1.3.5l-launcher.bin`;
+- `dist/Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin`
+- `dist/Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin`
 - `dist/cardputer_codex_companion-full.bin`;
 - `dist/cardputer_codex_companion.bin`;
 - `dist/CardputerCompanion-mac-installer/`;

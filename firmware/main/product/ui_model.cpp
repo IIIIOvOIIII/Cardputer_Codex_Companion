@@ -1,4 +1,5 @@
 #include "product/ui_model.hpp"
+#include "product/storage_partition_label.hpp"
 
 #include <algorithm>
 #include <cstdio>
@@ -390,8 +391,14 @@ UiPageContent UiModel::page_content() const {
             content,
             std::string(
                 storage_compatibility_label(storage_compatibility_.state)));
-        add_line(content, "USE FACTORY 1.3.5");
-        add_line(content, "OR LAUNCHER 2.8+");
+        std::snprintf(value, sizeof(value), "%s %lu/%lu KiB",
+                      kProductStoragePartitionLabel,
+                      static_cast<unsigned long>(storage_compatibility_.size_bytes / 1024),
+                      static_cast<unsigned long>(kRequiredStorageBytes / 1024));
+        add_line(content, value);
+        add_line(content, std::string_view(kProductStoragePartitionLabel) == "assets"
+                              ? "LAUNCHER > PMAN: CHECK ASSETS"
+                              : "CHECK FACTORY PARTITION TABLE");
       } else {
         add_line(content, std::string(pet_state_name(pet_state_)));
       }

@@ -1,9 +1,11 @@
 import hashlib
 import json
 import os
+import re
 import stat
 import subprocess
 import zipfile
+from html.parser import HTMLParser
 from pathlib import Path
 
 
@@ -50,7 +52,55 @@ def test_installer_page_pins_web_serial_component_and_warns_about_reset() -> Non
     assert "HTTPS" in page
     for reset_item in ("Wi-Fi", "PIN", "profiles", "pets", "BLE pairing"):
         assert reset_item in page
-    assert "Cardputer-Codex-Companion-1.3.5l-launcher.bin" in page
+    assert "#launcher-137l" in page
+    assert "1,920 KiB" in page
+    assert "Update with the upgrade image" in page
+    assert "A fresh image can overwrite pet data" in page
+
+
+class InstallerLinks(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.links = {}
+        self.href = None
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "a":
+            self.href = dict(attrs)["href"]
+            self.links[self.href] = ""
+
+    def handle_data(self, data):
+        if self.href:
+            self.links[self.href] += data
+
+    def handle_endtag(self, tag):
+        if tag == "a":
+            self.href = None
+
+
+def test_launcher_downloads_match_labels_in_both_readmes_and_installer():
+    manifest = json.loads(RELEASE_MANIFEST.read_text())
+    version = manifest["firmware"]["launcher_version"]
+    base = (
+        "https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/"
+        f"releases/download/v{version}/"
+    )
+    links = InstallerLinks()
+    links.feed((INSTALLER / "index.html").read_text())
+    readmes = [(ROOT / name).read_text() for name in ("README.md", "README.zh-CN.md")]
+    for mode in ("upgrade", "fresh"):
+        filename = manifest["artifacts"][f"firmware_launcher_{mode}"]
+        assert filename.endswith(f"-launcher-{mode}.bin")
+        href = base + filename
+        assert links.links[href].startswith("Download " + mode.title())
+        for text in readmes:
+            assert re.search(
+                rf"\[\*\*{mode.title()}\*\*[^\]]*\]\({re.escape(href)}\)", text
+            )
+    checksum = base + version + "-SHA256SUMS"
+    assert "SHA-256" in links.links[checksum]
+    for text in readmes:
+        assert f"]({checksum})" in text
 
 
 def test_release_manifest_pins_factory_digest_used_for_page_stage() -> None:
