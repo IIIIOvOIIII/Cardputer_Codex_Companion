@@ -1,6 +1,6 @@
 # Cardputer Codex Companion 公共发布
 
-## 1.3.5 制品
+## Factory 1.3.5 和 Launcher 1.3.7l 构建制品
 
 `release/product-release.json` 是机器可读清单。公共发布包含：
 
@@ -8,8 +8,8 @@
   Factory 完整镜像；
 - `Cardputer-Codex-Companion-1.3.5-app.bin`：仅升级 Factory 应用分区，
   地址 `0x20000`；
-- `Cardputer-Codex-Companion-1.3.5l-launcher.bin`：M5Launcher 2.8.0+
-  使用的同源兼容镜像；
+- `Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin` 仅用于无 assets 的新装
+- `Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin` 用于已有足额 assets 的 SD 升级
 - `CardputerCompanion-mac-installer/`：macOS App、Agent、HAL 和 AudioBridge；
 - `CardputerCompanion-1.3.5-windows-x64-setup.exe`；
 - Windows amd64/ARM64 可移植 ZIP；
@@ -53,14 +53,11 @@ python -m esptool --chip esp32s3 -b 460800 \
   write_flash 0x0 dist/Cardputer-Codex-Companion-1.3.5-factory.bin
 ```
 
-保留 M5Launcher 时，必须先升级到 2.8.0 或更高版本，再从 Launcher 安装
-`Cardputer-Codex-Companion-1.3.5l-launcher.bin`。该制品长度为
-`0x621000`，最后一个 4 KiB 扇区保持擦除，用于让 Launcher 创建从
-`0x620000` 开始、大小为 `0x1e0000` 的 `assets` SPIFFS 分区；该扇区不含
-用户数据。保留已配置 Factory 设备状态的升级只写 `0x20000` 应用镜像，不能
-用于 Launcher 或未知分区布局。`PARTITION ERROR` 表示当前运行版本所需的存储
-分区缺失、类型错误或容量不足，需要通过 Launcher 重新分区或改刷 Factory
-镜像。
+Launcher 的两种文件均为 `0x621000` 字节。`0x620000` 是安装文件中
+`assets` 的偏移，设备上的地址由 Launcher 分配。新装包以 `CCC-INIT`
+开头，后续为 FF。升级包整个扇区为 FF，依赖 3.1.0 的 SD Update 跳过
+该扇区并复用已有分区。旧小分区需先备份后扩容。
+详见[安装说明](../README.zh-CN.md#launcher-137l)。
 
 自动构建不会擅自刷写设备。
 macOS 真机 HIL 与 Windows 真机安装/HIL 是独立运行门禁；没有对应硬件证据时，

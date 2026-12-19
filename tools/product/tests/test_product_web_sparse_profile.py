@@ -218,3 +218,23 @@ def test_profile_catalog_releases_transaction_scratch() -> None:
     assert "finish_transaction" in source
     commit = source[source.index("ProfileCatalogResult ProfileCatalogStore::commit") :]
     assert "return finish_transaction(" in commit
+
+
+def test_profile_requests_and_pet_frames_share_heap_exclusively():
+    source = SOURCE.read_text()
+    for name in ("get", "put", "create", "activate", "delete"):
+        handler = source.split(f"esp_err_t {name}_profile_handler(", 1)[1].split(
+            "\nesp_err_t ", 1
+        )[0]
+        assert handler.index("ProfileFrameLock memory(") < handler.index(
+            "ProfileLock lock;"
+        )
+        assert "if (!memory.locked())" in handler
+    controller = CONTROLLER_SOURCE.read_text()
+    assert controller.index("ProfileFrameLock memory(0)") < controller.index(
+        "display_render_pet_frame("
+    )
+    activation = source.split("esp_err_t activate_profile_handler(", 1)[1]
+    assert activation.index("read(requested, *selected)") < activation.index(
+        "persist_active_profile(requested)"
+    ) < activation.index("activate(requested)")

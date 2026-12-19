@@ -56,20 +56,50 @@ def compatible_launcher_image() -> bytearray:
     return image
 
 
-def test_launcher_image_carries_erased_payload_for_dynamic_storage_creation(
-    tmp_path: Path,
+@pytest.mark.parametrize(
+    "mode,marker,copy_size,requested_size",
+    [
+        ("fresh", b"CCC-INIT", 4096, 0x1E0000),
+        ("upgrade", b"", 0, 0x70000),
+    ],
+)
+def test_launcher_sd_310_storage_plan(
+    tmp_path: Path, mode: str, marker: bytes, copy_size: int, requested_size: int
 ) -> None:
     source = tmp_path / "merged.bin"
-    source.write_bytes(b"\xe9\x01" + b"\xff" * 30)
+    source.write_bytes(compatible_launcher_image()[:0x20004])
     output = tmp_path / "launcher.bin"
+    pad_launcher_image(source, output, mode=mode)
 
-    pad_launcher_image(source, output)
-
-    assert output.stat().st_size == LAUNCHER_IMAGE_SIZE
-    assert output.read_bytes()[:32] == source.read_bytes()
-    assert output.read_bytes()[-STORAGE_PAYLOAD_BYTES:] == (
-        b"\xff" * STORAGE_PAYLOAD_BYTES
+    image = output.read_bytes()
+    assert len(image) == LAUNCHER_IMAGE_SIZE
+    assert image[:STORAGE_BOUNDARY] == source.read_bytes().ljust(
+        STORAGE_BOUNDARY, b"\xff"
     )
+    entries = validate_launcher_image(image, mode=mode)
+    assets = next(entry for entry in entries if entry.label == "assets")
+    payload = image[assets.offset:]
+    assert payload == marker.ljust(STORAGE_PAYLOAD_BYTES, b"\xff")
+
+    # Cardputer SD 3.1.0 readSdInstallImage. Update reuses existing assets
+    # regardless of the requested size, so only zero copy preserves slot A.
+    empty = payload[:16] in (b"\xff" * 16, bytes(16))
+    requested = 0x70000 if empty and assets.size <= 0x500000 else assets.size
+    assert requested == requested_size
+    assert (0 if empty else len(payload)) == copy_size
+    other_mode = "fresh" if mode == "upgrade" else "upgrade"
+    with pytest.raises(ValueError, match="storage payload"):
+        validate_launcher_image(image, mode=other_mode)
+
+
+@pytest.mark.parametrize("mode", ["fresh", "upgrade"])
+def test_launcher_rejects_unexpected_data_after_marker(mode: str) -> None:
+    image = compatible_launcher_image()
+    if mode == "fresh":
+        image[STORAGE_BOUNDARY : STORAGE_BOUNDARY + 8] = b"CCC-INIT"
+    image[-1] = 0
+    with pytest.raises(ValueError, match="storage payload"):
+        validate_launcher_image(bytes(image), mode=mode)
 
 
 def test_launcher_image_rejects_content_that_reaches_storage(
@@ -79,11 +109,11 @@ def test_launcher_image_rejects_content_that_reaches_storage(
     source.write_bytes(b"\xff" * (0x620000 + 1))
 
     with pytest.raises(ValueError, match="storage boundary"):
-        pad_launcher_image(source, tmp_path / "launcher.bin")
+        pad_launcher_image(source, tmp_path / "launcher.bin", mode="fresh")
 
 
 def test_launcher_contract_accepts_declared_assets_storage_with_payload() -> None:
-    validate_launcher_image(bytes(compatible_launcher_image()))
+    validate_launcher_image(bytes(compatible_launcher_image()), mode="upgrade")
 
 
 def test_launcher_contract_rejects_non_erased_wifi_configuration() -> None:
@@ -91,7 +121,7 @@ def test_launcher_contract_rejects_non_erased_wifi_configuration() -> None:
     image[0x12000] = 0
 
     with pytest.raises(ValueError, match="Wi-Fi configuration"):
-        validate_launcher_image(bytes(image))
+        validate_launcher_image(bytes(image), mode="upgrade")
 
 
 def test_launcher_contract_rejects_missing_storage_label() -> None:
@@ -99,7 +129,7 @@ def test_launcher_contract_rejects_missing_storage_label() -> None:
     image[0x8000 + 32 + 12 : 0x8000 + 32 + 19] = b"storage"
 
     with pytest.raises(ValueError, match="storage partition"):
-        validate_launcher_image(bytes(image))
+        validate_launcher_image(bytes(image), mode="upgrade")
 
 
 def test_launcher_contract_rejects_small_storage_declaration() -> None:
@@ -109,7 +139,7 @@ def test_launcher_contract_rejects_small_storage_declaration() -> None:
     )
 
     with pytest.raises(ValueError, match="storage partition"):
-        validate_launcher_image(bytes(image))
+        validate_launcher_image(bytes(image), mode="upgrade")
 
 
 def test_launcher_app_fits_existing_m5launcher_cardpu_partition(

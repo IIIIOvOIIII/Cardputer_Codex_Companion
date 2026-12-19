@@ -50,7 +50,10 @@ def test_installer_page_pins_web_serial_component_and_warns_about_reset() -> Non
     assert "HTTPS" in page
     for reset_item in ("Wi-Fi", "PIN", "profiles", "pets", "BLE pairing"):
         assert reset_item in page
-    assert "Cardputer-Codex-Companion-1.3.5l-launcher.bin" in page
+    assert "#launcher-137l" in page
+    assert "1,920 KiB" in page
+    assert "Update with the upgrade image" in page
+    assert "A fresh image can overwrite pet data" in page
 
 
 def test_release_manifest_pins_factory_digest_used_for_page_stage() -> None:

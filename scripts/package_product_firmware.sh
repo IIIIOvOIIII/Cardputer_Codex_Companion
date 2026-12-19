@@ -11,7 +11,11 @@ factory_output="${repo_root}/dist/cardputer_codex_companion-full.bin"
 factory_versioned="${repo_root}/dist/Cardputer-Codex-Companion-1.3.5-factory.bin"
 factory_app="${repo_root}/dist/cardputer_codex_companion.bin"
 factory_app_versioned="${repo_root}/dist/Cardputer-Codex-Companion-1.3.5-app.bin"
-launcher_output="${repo_root}/dist/Cardputer-Codex-Companion-1.3.5l-launcher.bin"
+launcher_version="1.3.7l"
+if [[ $# -gt 1 || ( $# -eq 1 && $1 != --launcher-only ) ]]; then
+  echo "usage: $0 [--launcher-only]" >&2
+  exit 2
+fi
 
 test -x "${idf_python}"
 (
@@ -21,12 +25,22 @@ test -x "${idf_python}"
     -D CARDPUTER_LAUNCHER_BUILD=ON \
     -D SDKCONFIG="${repo_root}/firmware/build-launcher/sdkconfig" \
     -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.launcher.defaults" \
-    -D PROJECT_VER=1.3.5l \
+    -D PROJECT_VER="${launcher_version}" \
     build
 )
 python3 "${repo_root}/tools/product/verify_launcher_app_size.py" \
   --image \
   "${repo_root}/firmware/build-launcher/cardputer_codex_companion.bin"
+for mode in fresh upgrade; do
+  python3 "${repo_root}/tools/product/package_launcher_image.py" \
+    --build-dir "${repo_root}/firmware/build-launcher" \
+    --output "${repo_root}/dist/Cardputer-Codex-Companion-${launcher_version}-launcher-${mode}.bin" \
+    --mode "${mode}" \
+    --idf-python "${idf_python}" \
+    --expected-version "${launcher_version}"
+done
+if [[ ${1:-} == --launcher-only ]]; then exit 0; fi
+
 python3 "${repo_root}/tools/product/merge_product_image.py" \
   --build-dir "${repo_root}/firmware/build" \
   --output "${factory_output}" \
@@ -36,15 +50,5 @@ python3 "${repo_root}/tools/product/merge_product_image.py" \
   "${factory_app}"
 /bin/cp "${factory_output}" "${factory_versioned}"
 /bin/cp "${factory_app}" "${factory_app_versioned}"
-python3 "${repo_root}/tools/product/package_launcher_image.py" \
-  --build-dir "${repo_root}/firmware/build-launcher" \
-  --output "${launcher_output}" \
-  --idf-python "${idf_python}" \
-  --expected-version "1.3.5l"
-/bin/chmod 0600 \
-  "${factory_app}" \
-  "${factory_versioned}" \
-  "${factory_app_versioned}" \
-  "${launcher_output}"
+/bin/chmod 0600 "${factory_app}" "${factory_versioned}" "${factory_app_versioned}"
 printf 'Factory image: %s\n' "${factory_versioned}"
-printf 'Launcher image: %s\n' "${launcher_output}"

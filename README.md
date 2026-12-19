@@ -4,9 +4,9 @@
 
 Cardputer Codex Companion turns an [M5Stack Cardputer](https://docs.m5stack.com/en/core/Cardputer) into a LAN-only Codex remote display, a programmable Bluetooth keyboard, and an optional wireless microphone for macOS.
 
-Current release: **1.3.5** (Factory) / **1.3.5l** (M5Launcher)
+Factory **1.3.5** · M5Launcher build **1.3.7l**
 
-**M5Launcher users must install the Beta Release.**
+**Back up existing M5Launcher data before changing partitions. Use the upgrade image for an existing installation.**
 
 **Recommended companion: [Type4Me](https://github.com/joewongjc/type4me).**
 
@@ -57,10 +57,8 @@ The firmware does not provide Internet or out-of-LAN Codex control.
 - **Factory 1.3.5 (recommended):** installs the official product partition
   layout at offset `0x0`. It removes M5Launcher and resets Wi-Fi, PIN, keyboard
   profiles, pets, onboarding state, and BLE pairing.
-- **Launcher 1.3.5l:** preserves M5Launcher and its flash layout. Update
-  M5Launcher to **2.8.0 or later**, then install
-  `Cardputer-Codex-Companion-1.3.5l-launcher.bin` through M5Launcher. Use
-  M5Launcher for later updates.
+- **Launcher 1.3.7l** keeps M5Launcher. Use the SD card and select the image
+  for your current partition layout below.
 
 Verify the downloaded files before flashing:
 
@@ -100,20 +98,28 @@ py -m esptool --chip esp32s3 `
 The Factory image deliberately leaves Wi-Fi configuration erased and replaces
 the whole previous flash layout, including M5Launcher.
 
-### Launcher 1.3.5l
+### Launcher 1.3.7l
 
-Update M5Launcher to **2.8.0 or later**, copy or download
-`Cardputer-Codex-Companion-1.3.5l-launcher.bin`, and install it from
-M5Launcher. The image contains the application plus one erased 4 KiB payload
-sector at the start of the declared `assets` SPIFFS partition. This lets
-M5Launcher create the 1,920 KiB storage partition while carrying no Wi-Fi
-configuration or user storage data.
+Build both images with `scripts/package_product_firmware.sh --launcher-only`.
+Check PMan before proceeding. Companion uses a dedicated data/SPIFFS partition
+named `assets`, with a minimum size of 1,920 KiB (`0x1e0000`).
 
-If the Cardputer shows `PARTITION ERROR`, its current Launcher layout has no
-compatible `assets` storage partition. Update/repartition through M5Launcher 2.8.0+
-and reinstall the Launcher artifact, or switch to Factory 1.3.5. A valid PIN
-will remain distinguishable in the Web console: partition incompatibility is
-reported as a storage error, not as `PIN incorrect`.
+| Current layout | SD card action |
+| --- | --- |
+| New installation, no existing `assets` | Install `Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin`. The first sector contains an initialization marker. Using this image on existing data can destroy the first pet slot. |
+| Existing Companion with sufficient `assets` | On M5Launcher 3.1.0 select **Update** with `Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin`. The SD installer skips the empty sector and reuses the partition. |
+| `TOO SMALL` | Back up the entire flash first. Expand Companion's `assets` in PMan, keeping its start and all other partitions unchanged. Check the layout before applying. Stop if the range overlaps, belongs to another app or would move other partitions. |
+| Missing or wrong type on an existing device | Check ownership and recover the layout from backup before writing anything. |
+
+M5Launcher matches the installed app by filename. If Update is missing, put
+the upgrade file in a separate directory under its previous install filename,
+then select **Update**. Keep the old file and skip any offer to restore old
+data over live content. Confirm the version on the device after reboot.
+
+The original 1.3.5l image used a blank sector. The 3.1.0 SD installer treats
+that sector as empty and requests only 448 KiB on a new Cardputer installation.
+Older 2.8.0 support is source-checked only. Do not assume other installation
+methods skip empty sectors. Never flash these merged images directly via USB.
 
 ### State-preserving Factory upgrade
 
@@ -277,7 +283,8 @@ The complete gate builds:
 
 - `dist/Cardputer-Codex-Companion-1.3.5-factory.bin`;
 - `dist/Cardputer-Codex-Companion-1.3.5-app.bin`;
-- `dist/Cardputer-Codex-Companion-1.3.5l-launcher.bin`;
+- `dist/Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin`
+- `dist/Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin`
 - `dist/cardputer_codex_companion-full.bin`;
 - `dist/cardputer_codex_companion.bin`;
 - `dist/CardputerCompanion-mac-installer/`;

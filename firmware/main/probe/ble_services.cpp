@@ -686,6 +686,28 @@ int companion_characteristic_access(
         AudioProtocolError::none) {
       return BLE_ATT_ERR_VALUE_NOT_ALLOWED;
     }
+    // Let the central finish its initial link negotiation before requesting
+    // low-latency audio. Avoid competing updates during a bonded reconnect.
+    if (message.opcode == AudioControlOpcode::sink_ready) {
+      ble_gap_conn_desc link{};
+      if (ble_gap_conn_find(conn_handle, &link) == 0 &&
+          (link.conn_itvl > ble_audio_preferred_connection_interval_max() ||
+           link.conn_latency != ble_audio_preferred_connection_latency())) {
+        const ble_gap_upd_params params{
+            .itvl_min =
+                ble_audio_preferred_connection_interval_min(),
+            .itvl_max =
+                ble_audio_preferred_connection_interval_max(),
+            .latency = ble_audio_preferred_connection_latency(),
+            .supervision_timeout =
+                ble_audio_preferred_supervision_timeout(),
+            .min_ce_len = 0,
+            .max_ce_len = 0,
+        };
+        const int rc = ble_gap_update_params(conn_handle, &params);
+        ESP_LOGI(kTag, "audio connection parameters requested: rc=%d", rc);
+      }
+    }
     if (g_audio_control_handler != nullptr) {
       g_audio_control_handler(message);
     }
@@ -822,19 +844,6 @@ int hid_gap_event(struct ble_gap_event* event, void*) {
       }
       g_hid_conn_handle = event->connect.conn_handle;
       {
-        const ble_gap_upd_params params{
-            .itvl_min =
-                ble_audio_preferred_connection_interval_min(),
-            .itvl_max =
-                ble_audio_preferred_connection_interval_max(),
-            .latency = ble_audio_preferred_connection_latency(),
-            .supervision_timeout =
-                ble_audio_preferred_supervision_timeout(),
-            .min_ce_len = 0,
-            .max_ce_len = 0,
-        };
-        rc = ble_gap_update_params(event->connect.conn_handle, &params);
-        ESP_LOGI(kTag, "audio connection parameters requested: rc=%d", rc);
         rc = ble_hs_hci_util_set_data_len(
             event->connect.conn_handle, 251, 2120);
         ESP_LOGI(kTag, "audio data length requested: rc=%d", rc);
