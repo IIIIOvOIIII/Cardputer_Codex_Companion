@@ -28,7 +28,7 @@ constexpr uint16_t kSchema = 1;
 constexpr std::size_t kCrcOffset = 20;
 constexpr std::size_t kEntryOffset = 24;
 constexpr std::size_t kEntryBytes = 48;
-constexpr std::size_t kChunkBytes = 4096;
+constexpr std::size_t kChunkBytes = 1024;
 using CatalogChunk = std::array<uint8_t, kChunkBytes>;
 #ifdef ESP_PLATFORM
 constexpr uint8_t kCommandRead = 1;
@@ -192,6 +192,7 @@ LoadedBank inspect_bank(ProfileCatalogBackend& backend,
     crc = crc32_update(crc, std::span(*chunk).first(size));
     position += size;
   }
+  chunk.reset();
   if ((crc ^ 0xffffffffu) != expected_crc) return result;
 
   for (uint32_t index = 0; index < count; ++index) {
@@ -741,6 +742,7 @@ ProfileCatalogResult ProfileCatalogStore::commit(
       position += size;
     }
   }
+  chunk.reset();
   const uint32_t completed_crc = crc ^ 0xffffffffu;
   put_u32(header.data() + kCrcOffset, completed_crc);
   if (!backend_.write(target, header)) {

@@ -11,7 +11,7 @@ factory_output="${repo_root}/dist/cardputer_codex_companion-full.bin"
 factory_versioned="${repo_root}/dist/Cardputer-Codex-Companion-1.3.5-factory.bin"
 factory_app="${repo_root}/dist/cardputer_codex_companion.bin"
 factory_app_versioned="${repo_root}/dist/Cardputer-Codex-Companion-1.3.5-app.bin"
-launcher_version="1.3.6l"
+launcher_version="1.3.7l"
 if [[ $# -gt 1 || ( $# -eq 1 && $1 != --launcher-only ) ]]; then
   echo "usage: $0 [--launcher-only]" >&2
   exit 2

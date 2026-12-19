@@ -22,6 +22,7 @@
 #include "product/device_identity.hpp"
 #include "product/profile.hpp"
 #include "product/profile_codec.hpp"
+#include "product/profile_frame_lock.hpp"
 #include "product/pin_rotation.hpp"
 #include "product/web_assets.hpp"
 #include "product/wifi_manager.hpp"
@@ -520,6 +521,8 @@ esp_err_t get_profile_handler(httpd_req_t* request) {
   if (!authorized(request)) return reject_pairing(request);
   if (!normal_configuration_available(request)) return ESP_OK;
   if (!compatible_storage_available(request)) return ESP_OK;
+  ProfileFrameLock memory(pdMS_TO_TICKS(1000));
+  if (!memory.locked()) return profile_memory_unavailable(request);
   std::string json;
   ProfileCatalogResult catalog_result = ProfileCatalogResult::ok;
   {
@@ -551,6 +554,8 @@ esp_err_t put_profile_handler(httpd_req_t* request) {
   if (!normal_configuration_available(request)) return ESP_OK;
   if (!compatible_storage_available(request)) return ESP_OK;
   const std::string body = read_body(request);
+  ProfileFrameLock memory(pdMS_TO_TICKS(1000));
+  if (!memory.locked()) return profile_memory_unavailable(request);
   auto candidate = allocate_profile();
   if (candidate == nullptr) return profile_memory_unavailable(request);
   if (decode_profile(body, *candidate) != ProfileCodecResult::ok) {
@@ -650,6 +655,8 @@ esp_err_t create_profile_handler(httpd_req_t* request) {
                          "503 Service Unavailable");
   }
   const std::string body = read_body(request);
+  ProfileFrameLock memory(pdMS_TO_TICKS(1000));
+  if (!memory.locked()) return profile_memory_unavailable(request);
   cJSON* root =
       body.empty() ? nullptr : cJSON_ParseWithLength(body.data(), body.size());
   const cJSON* name =
@@ -696,6 +703,8 @@ esp_err_t activate_profile_handler(httpd_req_t* request) {
                          "503 Service Unavailable");
   }
   const std::string body = read_body(request);
+  ProfileFrameLock memory(pdMS_TO_TICKS(1000));
+  if (!memory.locked()) return profile_memory_unavailable(request);
   cJSON* root =
       body.empty() ? nullptr : cJSON_ParseWithLength(body.data(), body.size());
   const cJSON* id =
@@ -710,19 +719,17 @@ esp_err_t activate_profile_handler(httpd_req_t* request) {
   {
     ProfileLock lock;
     if (!lock.locked()) return ESP_ERR_TIMEOUT;
-    const std::string previous(g_profile_catalog->active_id());
-    result = g_profile_catalog->activate(requested);
     auto selected = allocate_profile();
     if (selected == nullptr) return profile_memory_unavailable(request);
-    if (result == ProfileCatalogResult::ok) {
-      result = g_profile_catalog->read(requested, *selected);
-    }
+    result = g_profile_catalog->read(requested, *selected);
     if (result == ProfileCatalogResult::ok &&
         persist_active_profile(requested) != ESP_OK) {
-      g_profile_catalog->activate(previous);
       result = ProfileCatalogResult::storage_error;
     }
-    if (result == ProfileCatalogResult::ok) g_profile = std::move(*selected);
+    if (result == ProfileCatalogResult::ok) {
+      result = g_profile_catalog->activate(requested);
+      if (result == ProfileCatalogResult::ok) g_profile = std::move(*selected);
+    }
   }
   return result == ProfileCatalogResult::ok
              ? json_response(request, "{\"active\":true}")
@@ -733,6 +740,8 @@ esp_err_t delete_profile_handler(httpd_req_t* request) {
   if (!authorized(request)) return reject_pairing(request);
   if (!normal_configuration_available(request)) return ESP_OK;
   if (!compatible_storage_available(request)) return ESP_OK;
+  ProfileFrameLock memory(pdMS_TO_TICKS(1000));
+  if (!memory.locked()) return profile_memory_unavailable(request);
   if (g_profile_catalog == nullptr) {
     return json_response(request, "{\"error\":\"profile_catalog_failed\"}",
                          "503 Service Unavailable");

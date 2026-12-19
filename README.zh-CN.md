@@ -4,7 +4,7 @@
 
 Cardputer Codex Companion 将 [M5Stack Cardputer](https://docs.m5stack.com/zh_CN/core/Cardputer) 变成仅限局域网使用的 Codex 遥控副屏、可编程蓝牙键盘，以及 macOS 可选无线麦克风。
 
-Factory **1.3.5** · M5Launcher 构建 **1.3.6l**
+Factory **1.3.5** · M5Launcher 构建 **1.3.7l**
 
 **已有 Companion 时使用升级包，调整分区前先备份完整 Flash。**
 
@@ -51,7 +51,7 @@ Factory **1.3.5** · M5Launcher 构建 **1.3.6l**
 
 - **Factory 1.3.5（推荐）**：从 `0x0` 写入官方产品分区表。会移除
   M5Launcher，并重置 Wi-Fi、PIN、键盘 Profile、宠物、初始化状态和 BLE 配对。
-- **Launcher 1.3.6l** 保留 M5Launcher。通过 SD 卡安装，按下表选择新装包或升级包。
+- **Launcher 1.3.7l** 保留 M5Launcher。通过 SD 卡安装，按下表选择新装包或升级包。
 
 先校验发布制品：
 
@@ -79,7 +79,7 @@ Windows 将串口改为 `COM5` 等实际端口，并使用 `py -m esptool`。Fac
 镜像会替换之前的全部 Flash 布局（包括 M5Launcher），并有意保持 Wi-Fi
 配置区域为空。
 
-### Launcher 1.3.6l
+### Launcher 1.3.7l
 
 执行 `scripts/package_product_firmware.sh --launcher-only` 生成两种安装包。
 请先在 PMan 检查布局。Companion 需要独占名为 `assets` 的 data/SPIFFS 分区，
@@ -87,8 +87,8 @@ Windows 将串口改为 `COM5` 等实际端口，并使用 `py -m esptool`。Fac
 
 | 当前状态 | SD 卡操作 |
 | --- | --- |
-| 全新安装，没有 `assets` 分区 | 用 Install 安装 `Cardputer-Codex-Companion-1.3.6l-launcher-fresh.bin`。新装包会写入初始化标记，用在已有分区上会损坏首个宠物槽。 |
-| 已安装且容量足够 | 在 M5Launcher 3.1.0 选择 **Update**，使用 `Cardputer-Codex-Companion-1.3.6l-launcher-upgrade.bin`。SD 安装器会跳过空白扇区，复用现有分区。 |
+| 全新安装，没有 `assets` 分区 | 用 Install 安装 `Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin`。新装包会写入初始化标记，用在已有分区上会损坏首个宠物槽。 |
+| 已安装且容量足够 | 在 M5Launcher 3.1.0 选择 **Update**，使用 `Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin`。SD 安装器会跳过空白扇区，复用现有分区。 |
 | 显示 TOO SMALL | 先备份完整 Flash，再通过 PMan 扩大 Companion 的 `assets` 分区。保持起点不变，提交前核对所有分区。若有重叠、其他应用共用或需要移动其他分区，请停止操作。 |
 | 旧设备分区缺失或类型不符 | 先核实分区归属和备份，恢复正确布局后再升级。 |
 
@@ -235,7 +235,7 @@ ctest --test-dir build/product-host --output-on-failure
 scripts/build_web_assets.py --check
 ```
 
-公共制品包括 Factory 1.3.5 固件、应用升级固件、Launcher 1.3.6l 新装包和升级包、
+公共制品包括 Factory 1.3.5 固件、应用升级固件、Launcher 1.3.7l 新装包和升级包、
 macOS 安装器、Windows x64 安装器、amd64/ARM64 ZIP、Web Serial 安装器和
 `1.3.5-SHA256SUMS`。
 

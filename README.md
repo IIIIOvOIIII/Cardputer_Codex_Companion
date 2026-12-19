@@ -4,7 +4,7 @@
 
 Cardputer Codex Companion turns an [M5Stack Cardputer](https://docs.m5stack.com/en/core/Cardputer) into a LAN-only Codex remote display, a programmable Bluetooth keyboard, and an optional wireless microphone for macOS.
 
-Factory **1.3.5** · M5Launcher build **1.3.6l**
+Factory **1.3.5** · M5Launcher build **1.3.7l**
 
 **Back up existing M5Launcher data before changing partitions. Use the upgrade image for an existing installation.**
 
@@ -57,7 +57,7 @@ The firmware does not provide Internet or out-of-LAN Codex control.
 - **Factory 1.3.5 (recommended):** installs the official product partition
   layout at offset `0x0`. It removes M5Launcher and resets Wi-Fi, PIN, keyboard
   profiles, pets, onboarding state, and BLE pairing.
-- **Launcher 1.3.6l** keeps M5Launcher. Use the SD card and select the image
+- **Launcher 1.3.7l** keeps M5Launcher. Use the SD card and select the image
   for your current partition layout below.
 
 Verify the downloaded files before flashing:
@@ -98,7 +98,7 @@ py -m esptool --chip esp32s3 `
 The Factory image deliberately leaves Wi-Fi configuration erased and replaces
 the whole previous flash layout, including M5Launcher.
 
-### Launcher 1.3.6l
+### Launcher 1.3.7l
 
 Build both images with `scripts/package_product_firmware.sh --launcher-only`.
 Check PMan before proceeding. Companion uses a dedicated data/SPIFFS partition
@@ -106,8 +106,8 @@ named `assets`, with a minimum size of 1,920 KiB (`0x1e0000`).
 
 | Current layout | SD card action |
 | --- | --- |
-| New installation, no existing `assets` | Install `Cardputer-Codex-Companion-1.3.6l-launcher-fresh.bin`. The first sector contains an initialization marker. Using this image on existing data can destroy the first pet slot. |
-| Existing Companion with sufficient `assets` | On M5Launcher 3.1.0 select **Update** with `Cardputer-Codex-Companion-1.3.6l-launcher-upgrade.bin`. The SD installer skips the empty sector and reuses the partition. |
+| New installation, no existing `assets` | Install `Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin`. The first sector contains an initialization marker. Using this image on existing data can destroy the first pet slot. |
+| Existing Companion with sufficient `assets` | On M5Launcher 3.1.0 select **Update** with `Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin`. The SD installer skips the empty sector and reuses the partition. |
 | `TOO SMALL` | Back up the entire flash first. Expand Companion's `assets` in PMan, keeping its start and all other partitions unchanged. Check the layout before applying. Stop if the range overlaps, belongs to another app or would move other partitions. |
 | Missing or wrong type on an existing device | Check ownership and recover the layout from backup before writing anything. |
 
@@ -283,8 +283,8 @@ The complete gate builds:
 
 - `dist/Cardputer-Codex-Companion-1.3.5-factory.bin`;
 - `dist/Cardputer-Codex-Companion-1.3.5-app.bin`;
-- `dist/Cardputer-Codex-Companion-1.3.6l-launcher-fresh.bin`
-- `dist/Cardputer-Codex-Companion-1.3.6l-launcher-upgrade.bin`
+- `dist/Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin`
+- `dist/Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin`
 - `dist/cardputer_codex_companion-full.bin`;
 - `dist/cardputer_codex_companion.bin`;
 - `dist/CardputerCompanion-mac-installer/`;

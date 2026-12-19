@@ -67,6 +67,7 @@ void ProductController::start() {
 #include "product/onboarding.hpp"
 #include "product/pet_store.hpp"
 #include "product/profile_catalog.hpp"
+#include "product/profile_frame_lock.hpp"
 #include "product/product_web.hpp"
 #include "product/settings_menu.hpp"
 #include "product/storage_compatibility.hpp"
@@ -1617,6 +1618,12 @@ void ui_task(void*) {
                   now_ms >= next_frame_ms)
             : PetFrameRenderMode::none;
     if (frame_mode != PetFrameRenderMode::none) {
+      ProfileFrameLock memory(0);
+      if (!memory.locked()) {
+        rendered_pet_revision = UINT32_MAX;
+        vTaskDelayUntil(&wake, pdMS_TO_TICKS(50));
+        continue;
+      }
       if (current_pet_state != rendered_pet_state) {
         frame_index = 0;
         rendered_pet_state = current_pet_state;

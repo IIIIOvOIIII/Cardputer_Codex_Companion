@@ -4,7 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repo_root}"
 version="1.3.5"
-launcher_version="1.3.6l"
+launcher_version="1.3.7l"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1577836800}"
 
 python3 tools/product/verify_public_artifacts.py --dist dist

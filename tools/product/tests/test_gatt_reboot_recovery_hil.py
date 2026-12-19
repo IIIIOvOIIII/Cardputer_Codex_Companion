@@ -104,3 +104,16 @@ def test_late_gap_connect_event_does_not_reset_live_audio_subscription():
 
     assert "reset_audio_link_state()" not in connect
     assert "reset_audio_link_state()" in disconnect
+
+
+def test_audio_interval_request_waits_for_authenticated_sink():
+    source = (ROOT / "firmware/main/probe/ble_services.cpp").read_text()
+    connect = source.split("case BLE_GAP_EVENT_CONNECT:", 1)[1].split(
+        "case BLE_GAP_EVENT_DISCONNECT:", 1
+    )[0]
+    assert "ble_gap_update_params(" not in connect
+    control = source.split("if (attr_handle == g_audio_control_handle", 1)[1]
+    request = control.index("ble_gap_update_params(conn_handle,")
+    assert control.index("is_current_companion(conn_handle)") < request
+    assert control.index("message.opcode == AudioControlOpcode::sink_ready") < request
+    assert control.index("link.conn_itvl >") < request

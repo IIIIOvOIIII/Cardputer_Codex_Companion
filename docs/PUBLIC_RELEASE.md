@@ -1,6 +1,6 @@
 # Cardputer Codex Companion 公共发布
 
-## Factory 1.3.5 和 Launcher 1.3.6l 构建制品
+## Factory 1.3.5 和 Launcher 1.3.7l 构建制品
 
 `release/product-release.json` 是机器可读清单。公共发布包含：
 
@@ -8,8 +8,8 @@
   Factory 完整镜像；
 - `Cardputer-Codex-Companion-1.3.5-app.bin`：仅升级 Factory 应用分区，
   地址 `0x20000`；
-- `Cardputer-Codex-Companion-1.3.6l-launcher-fresh.bin` 仅用于无 assets 的新装
-- `Cardputer-Codex-Companion-1.3.6l-launcher-upgrade.bin` 用于已有足额 assets 的 SD 升级
+- `Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin` 仅用于无 assets 的新装
+- `Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin` 用于已有足额 assets 的 SD 升级
 - `CardputerCompanion-mac-installer/`：macOS App、Agent、HAL 和 AudioBridge；
 - `CardputerCompanion-1.3.5-windows-x64-setup.exe`；
 - Windows amd64/ARM64 可移植 ZIP；
@@ -57,7 +57,7 @@ Launcher 的两种文件均为 `0x621000` 字节。`0x620000` 是安装文件中
 `assets` 的偏移，设备上的地址由 Launcher 分配。新装包以 `CCC-INIT`
 开头，后续为 FF。升级包整个扇区为 FF，依赖 3.1.0 的 SD Update 跳过
 该扇区并复用已有分区。旧小分区需先备份后扩容。
-详见[安装说明](../README.zh-CN.md#launcher-136l)。
+详见[安装说明](../README.zh-CN.md#launcher-137l)。
 
 自动构建不会擅自刷写设备。
 macOS 真机 HIL 与 Windows 真机安装/HIL 是独立运行门禁；没有对应硬件证据时，
