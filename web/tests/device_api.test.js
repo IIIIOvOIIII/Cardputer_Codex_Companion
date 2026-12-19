@@ -53,7 +53,7 @@ test("maps authenticated partition 503 without blaming the PIN", () => {
   );
   assert.equal(
     loginErrorMessage(error),
-    "设备分区不兼容，请重新安装官方 Factory 固件或 Launcher 2.8+ 兼容固件",
+    "设备分区不兼容。使用 Launcher 时，请先备份，再在 PMan 中检查 assets 分区是否至少有 1920 KiB。",
   );
 });
 

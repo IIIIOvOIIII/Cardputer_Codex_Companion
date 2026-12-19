@@ -5,14 +5,15 @@
   "protocol": "product-v1",
   "firmware": {
     "factory_version": "1.3.5",
-    "launcher_version": "1.3.5l",
+    "launcher_version": "1.3.6l",
     "minimum_launcher_version": "2.8.0",
     "storage_label": "storage",
     "storage_minimum_bytes": 1966080
   },
   "artifacts": {
     "firmware_factory": "Cardputer-Codex-Companion-1.3.5-factory.bin",
-    "firmware_launcher": "Cardputer-Codex-Companion-1.3.5l-launcher.bin",
+    "firmware_launcher_fresh": "Cardputer-Codex-Companion-1.3.6l-launcher-fresh.bin",
+    "firmware_launcher_upgrade": "Cardputer-Codex-Companion-1.3.6l-launcher-upgrade.bin",
     "firmware_app_versioned": "Cardputer-Codex-Companion-1.3.5-app.bin",
     "firmware_full": "cardputer_codex_companion-full.bin",
     "firmware_app": "cardputer_codex_companion.bin",

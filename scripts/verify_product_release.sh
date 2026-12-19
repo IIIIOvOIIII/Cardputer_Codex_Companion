@@ -4,7 +4,7 @@ set -euo pipefail
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repo_root}"
 version="1.3.5"
-launcher_version="${version}l"
+launcher_version="1.3.6l"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1577836800}"
 
 python3 tools/product/verify_public_artifacts.py --dist dist
@@ -107,7 +107,8 @@ test -f \
   dist/CardputerCompanion.app/Contents/Resources/com.lynx.cardputer-audio-bridge.plist
 test -f "dist/Cardputer-Codex-Companion-${version}-factory.bin"
 test -f "dist/Cardputer-Codex-Companion-${version}-app.bin"
-test -f "dist/Cardputer-Codex-Companion-${launcher_version}-launcher.bin"
+test -f "dist/Cardputer-Codex-Companion-${launcher_version}-launcher-fresh.bin"
+test -f "dist/Cardputer-Codex-Companion-${launcher_version}-launcher-upgrade.bin"
 test -f "dist/CardputerCompanion-${version}-windows-amd64.zip"
 test -f "dist/CardputerCompanion-${version}-windows-arm64.zip"
 test -f "dist/CardputerCompanion-${version}-windows-x64-setup.exe"
@@ -119,11 +120,14 @@ python3 tools/product/verify_public_firmware.py \
   firmware/build/cardputer_codex_companion.bin |
   tee build/product-factory-image-info.txt |
   grep -F "App version: ${version}"
-python3 tools/product/verify_launcher_firmware.py \
-  --image "dist/Cardputer-Codex-Companion-${launcher_version}-launcher.bin" \
-  --app-image firmware/build-launcher/cardputer_codex_companion.bin \
-  --idf-python "${idf_python}" \
-  --expected-version "${launcher_version}"
+for mode in fresh upgrade; do
+  python3 tools/product/verify_launcher_firmware.py \
+    --image "dist/Cardputer-Codex-Companion-${launcher_version}-launcher-${mode}.bin" \
+    --mode "${mode}" \
+    --app-image firmware/build-launcher/cardputer_codex_companion.bin \
+    --idf-python "${idf_python}" \
+    --expected-version "${launcher_version}"
+done
 PYTHONPATH=. uv run pytest -q \
   tools/product/tests/test_audio_driver_bundle.py \
   tools/product/tests/test_audio_driver_installer.py \
@@ -163,7 +167,8 @@ git diff --check
   shasum -a 256 \
     "Cardputer-Codex-Companion-${version}-factory.bin" \
     "Cardputer-Codex-Companion-${version}-app.bin" \
-    "Cardputer-Codex-Companion-${launcher_version}-launcher.bin" \
+    "Cardputer-Codex-Companion-${launcher_version}-launcher-fresh.bin" \
+    "Cardputer-Codex-Companion-${launcher_version}-launcher-upgrade.bin" \
     cardputer_codex_companion.bin \
     cardputer_codex_companion-full.bin \
     CardputerCompanion.app/Contents/MacOS/cardputer-companion \

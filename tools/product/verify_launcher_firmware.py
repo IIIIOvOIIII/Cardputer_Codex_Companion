@@ -17,6 +17,17 @@ STORAGE_MINIMUM_SIZE = 0x1E0000
 STORAGE_PAYLOAD_BYTES = 0x1000
 LAUNCHER_IMAGE_SIZE = STORAGE_BOUNDARY + STORAGE_PAYLOAD_BYTES
 LAUNCHER_STORAGE_LABEL = "assets"
+LAUNCHER_MODES = ("fresh", "upgrade")
+
+
+def storage_payload(mode: str) -> bytes:
+    # Launcher 3.1.0 checks the first 16 bytes on SD. Empty data requests
+    # only 448 KiB on a new Cardputer install, but skips writes on Update.
+    if mode == "fresh":
+        return b"CCC-INIT".ljust(STORAGE_PAYLOAD_BYTES, b"\xff")
+    if mode == "upgrade":
+        return b"\xff" * STORAGE_PAYLOAD_BYTES
+    raise ValueError(f"unknown Launcher mode: {mode}")
 
 
 @dataclass(frozen=True)
@@ -58,10 +69,12 @@ def parse_partition_table(image: bytes) -> list[PartitionEntry]:
     return entries
 
 
-def validate_launcher_image(image: bytes) -> list[PartitionEntry]:
+def validate_launcher_image(
+    image: bytes, *, mode: str
+) -> list[PartitionEntry]:
     if len(image) != LAUNCHER_IMAGE_SIZE:
         raise ValueError(
-            "Launcher image must contain one erased storage payload sector"
+            "Launcher image must contain one storage payload sector"
         )
     wifi = image[
         WIFI_CONFIG_OFFSET : WIFI_CONFIG_OFFSET + WIFI_CONFIG_SIZE
@@ -88,11 +101,8 @@ def validate_launcher_image(image: bytes) -> list[PartitionEntry]:
     payload = image[
         STORAGE_BOUNDARY : STORAGE_BOUNDARY + STORAGE_PAYLOAD_BYTES
     ]
-    if (
-        len(payload) != STORAGE_PAYLOAD_BYTES
-        or any(value != 0xFF for value in payload)
-    ):
-        raise ValueError("Launcher storage payload sector is not erased")
+    if payload != storage_payload(mode):
+        raise ValueError(f"Launcher storage payload does not match {mode} mode")
     application = next(
         (
             entry
@@ -152,13 +162,14 @@ def verify_application(
 
 def main() -> int:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--mode", choices=LAUNCHER_MODES, required=True)
     parser.add_argument("--image", type=Path, required=True)
     parser.add_argument("--app-image", type=Path, required=True)
     parser.add_argument("--idf-python", type=Path, required=True)
     parser.add_argument("--expected-version", required=True)
     arguments = parser.parse_args()
     image = arguments.image.read_bytes()
-    entries = validate_launcher_image(image)
+    entries = validate_launcher_image(image, mode=arguments.mode)
     verify_application(
         image,
         entries,
@@ -168,7 +179,7 @@ def main() -> int:
     )
     print(
         "Launcher firmware verified: "
-        f"{arguments.expected_version}, {len(image)} bytes, storage declared"
+        f"{arguments.expected_version}, {arguments.mode}, {len(image)} bytes"
     )
     return 0
 

@@ -15,7 +15,8 @@ def test_dual_firmware_artifacts_are_public() -> None:
     assert {
         "Cardputer-Codex-Companion-1.3.5-factory.bin",
         "Cardputer-Codex-Companion-1.3.5-app.bin",
-        "Cardputer-Codex-Companion-1.3.5l-launcher.bin",
+        "Cardputer-Codex-Companion-1.3.6l-launcher-fresh.bin",
+        "Cardputer-Codex-Companion-1.3.6l-launcher-upgrade.bin",
         "CardputerCompanion-1.3.5-web-installer.zip",
     } <= ALLOWED
 
@@ -100,10 +101,11 @@ def test_public_readme_is_english_first_and_bilingual():
     for document in (readme, chinese):
         assert "1.2.3" not in document
         assert "1.3.5" in document
-        assert "1.3.5l" in document
+        assert "1.3.6l" in document
         assert "2.8.0" in document
         assert "Cardputer-Codex-Companion-1.3.5-factory.bin" in document
-        assert "Cardputer-Codex-Companion-1.3.5l-launcher.bin" in document
+        assert "Cardputer-Codex-Companion-1.3.6l-launcher-fresh.bin" in document
+        assert "Cardputer-Codex-Companion-1.3.6l-launcher-upgrade.bin" in document
     assert (
         "Created and maintained by **Lynx** "
         "([hi@iam.lc](mailto:hi@iam.lc))."

@@ -51,7 +51,7 @@ def test_release_version_is_consistent():
     assert release_manifest["protocol"] == "product-v1"
     assert release_manifest["firmware"] == {
         "factory_version": VERSION,
-        "launcher_version": f"{VERSION}l",
+        "launcher_version": "1.3.6l",
         "minimum_launcher_version": "2.8.0",
         "storage_label": "storage",
         "storage_minimum_bytes": 0x1E0000,

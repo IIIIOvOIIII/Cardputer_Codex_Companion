@@ -1705,6 +1705,9 @@ class EspProductStartup final : public ProductStartupBackend {
         const esp_err_t pet_result = g_pet_store.start();
         if (pet_result == ESP_OK) {
           product_web_set_pet_store(&g_pet_store);
+          ESP_LOGI(kTag, "storage ready size=%" PRIu32 " pet_bytes=%u",
+                   g_storage_compatibility.size_bytes,
+                   static_cast<unsigned>(g_pet_store.status().storage_used));
         } else {
           ESP_LOGW(kTag, "pet store unavailable: %s",
                    esp_err_to_name(pet_result));

@@ -13,11 +13,17 @@ int main() {
   assert(partition_error.count == 4);
   assert(partition_error.lines[0] == "PARTITION ERROR");
   assert(partition_error.lines[1] == "MISSING");
-  assert(partition_error.lines[2] == "USE FACTORY 1.3.5");
-  assert(partition_error.lines[3] == "OR LAUNCHER 2.8+");
+  assert(partition_error.lines[2] == "storage 0/1920 KiB");
+  assert(partition_error.lines[3] == "CHECK FACTORY PARTITION TABLE");
   incompatible.navigate(UiNavAction::next_page);
   UiPageContent incompatible_device = incompatible.page_content();
   assert(incompatible_device.lines[2] == "STORAGE:MISSING");
+
+  incompatible.set_storage_compatibility(
+      evaluate_storage_compatibility(true, true, true, 0x70000));
+  incompatible.return_to_pet();
+  assert(incompatible.page_content().lines[1] == "TOO SMALL");
+  assert(incompatible.page_content().lines[2] == "storage 448/1920 KiB");
 
   UiModel model;
   assert(model.page() == UiPage::pet);

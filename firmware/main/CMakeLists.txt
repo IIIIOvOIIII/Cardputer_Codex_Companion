@@ -7,6 +7,7 @@ set(PROTOCOL_HEADER
     "${PROTOCOL_OUTPUT_DIR}/phase0_protocol_vectors.hpp")
 
 if(NOT CMAKE_SCRIPT_MODE_FILE)
+    file(MAKE_DIRECTORY "${PROTOCOL_OUTPUT_DIR}")
     find_program(UV_EXECUTABLE uv REQUIRED)
     add_custom_command(
         OUTPUT "${PROTOCOL_HEADER}"

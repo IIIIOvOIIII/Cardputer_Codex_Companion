@@ -57,8 +57,8 @@ Profile Catalog 使用 storage 分区末尾两个 64 KiB bank 做 CRC 和序列�
 若设备已使用官方 Factory 分区并需要保留配置，升级时把
 `Cardputer-Codex-Companion-1.3.0-app.bin` 写到 `0x20000`。不要把固定偏移
 应用镜像用于 M5Launcher 或未知分区布局。Factory 完整镜像从 `0x0` 写入并会
-移除 Launcher 与设备配置；需要保留 Launcher 时，先升级到 M5Launcher 2.8.0+
-再通过 Launcher 安装 `Cardputer-Codex-Companion-1.3.0l-launcher.bin`。
+移除 Launcher 与设备配置。使用 Launcher 时参见[新装和升级说明](../README.zh-CN.md#launcher-136l)，
+已有数据时请勿使用 fresh 包。
 
 ## Machine Agent
 
