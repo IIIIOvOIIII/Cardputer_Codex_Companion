@@ -27,3 +27,10 @@
 - Expected result: clean release gate, independent checks of deliverable binaries, no device writes.
 - Result: Achieved. Final run passed Python (325 before packaging, 41 audio and installer checks, 37 package checks with overlap), C++ (42 normal and 42 sanitizer), Node (9), Swift release and independent debug runs, Go and race checks, dual ESP builds, signatures, package and privacy checks. Final Launcher app uses 1,592,832 of 1,638,400 bytes. Factory DIRAM headroom is 130,081 bytes. The independent HIL build includes USB controls while the public images contain neither controls nor per-key log markers. The release audit reported zero findings. No device connected.
 - Next step: publish v1.5.0 and v1.5.0l as prereleases from this branch. Await hardware validation following VALIDATION_150.md before stable promotion.
+
+## 2026-12-20 01:03 HKT
+
+- Current work: close the offline optimization and prerelease phase.
+- Expected result: both prereleases downloadable from commit 1c960f8 without changing the stable channel.
+- Result: Achieved. GitHub v1.5.0 has eight files and v1.5.0l has three. All 11 sizes and SHA-256 digests matched before and after publication. Anonymous downloads of all four firmware files matched byte for byte. The stable release remained v1.3.5. No device was accessed or flashed.
+- Next step: wait for a connected Cardputer and confirm the layout and backup before performing the hardware checklist in docs/VALIDATION_150.md.
