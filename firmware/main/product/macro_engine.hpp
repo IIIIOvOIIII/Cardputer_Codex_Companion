@@ -9,7 +9,13 @@
 class MacroSink {
  public:
   virtual ~MacroSink() = default;
-  virtual void send_hid(const HidReport& report) = 0;
+  virtual bool send_hid(const HidReport& report) = 0;
+  virtual bool tap_hid(const HidReport& report, uint16_t hold_ms) {
+    const bool pressed = send_hid(report);
+    if (pressed) delay_hid(hold_ms);
+    const bool released = send_hid(HidReport{});
+    return pressed && released;
+  }
   virtual void delay_hid(uint16_t delay_ms) = 0;
   virtual bool send_text(uint32_t operation_id, std::string_view text) = 0;
   virtual void device_action(DeviceAction action) = 0;

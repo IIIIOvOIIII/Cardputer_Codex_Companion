@@ -14,10 +14,10 @@ PACKAGER = ROOT / "tools/product/package_web_installer.py"
 STAGER = ROOT / "tools/product/stage_web_installer.py"
 INSTALLER = ROOT / "web-installer"
 RELEASE_MANIFEST = ROOT / "release/product-release.json"
-VERSION = "1.3.5"
-FACTORY_ASSET = "Cardputer-Codex-Companion-1.3.5-factory.bin"
+VERSION = "1.5.0"
+FACTORY_ASSET = "Cardputer-Codex-Companion-1.5.0-factory.bin"
 FACTORY_SHA256 = (
-    "0fac720220457afe831ff1135e783b75688f9532ebf14c0f3a7a6b2a02c996b5"
+    "3e9fd7157b0735de21f66e48bd8f70c9763e64d8a20bfd4ec74cc0603c4f8e83"
 )
 
 
@@ -46,13 +46,13 @@ def test_installer_page_pins_web_serial_component_and_warns_about_reset() -> Non
         in page
     )
     assert '<esp-web-install-button manifest="manifest.json">' in page
-    assert "Install Factory Firmware 1.3.5" in page
+    assert "Install Factory Firmware 1.5.0" in page
     assert "desktop Chrome or Edge" in page
     assert "Web Serial" in page
     assert "HTTPS" in page
     for reset_item in ("Wi-Fi", "PIN", "profiles", "pets", "BLE pairing"):
         assert reset_item in page
-    assert "#launcher-137l" in page
+    assert "#launcher-150l" in page
     assert "1,920 KiB" in page
     assert "Update with the upgrade image" in page
     assert "A fresh image can overwrite pet data" in page

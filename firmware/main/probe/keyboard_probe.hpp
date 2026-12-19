@@ -22,7 +22,7 @@ inline constexpr uint32_t kHidSenderTaskStackBytes = 3072;
 class KeyboardReportSink {
  public:
   virtual ~KeyboardReportSink() = default;
-  virtual void send_report(const HidReport& report) = 0;
+  virtual bool send_report(const HidReport& report) = 0;
 };
 
 struct StableKeyEvent {
@@ -34,12 +34,21 @@ struct StableKeyEvent {
 enum class HidSenderEventKind : uint8_t {
   stable_key,
   complete_report,
+  chord,
 };
 
 struct HidSenderEvent {
   HidSenderEventKind kind = HidSenderEventKind::stable_key;
-  StableKeyEvent stable_key{};
-  HidReport report{};
+  uint16_t hold_ms = 0;
+#ifdef ESP_PLATFORM
+  TaskHandle_t waiter = nullptr;
+  uint32_t ticket = 0;
+  TickType_t expires = 0;
+#endif
+  union {
+    StableKeyEvent stable_key{};
+    HidReport report;
+  };
 };
 
 struct HidRuntimeSummary {
@@ -53,7 +62,7 @@ struct HidRuntimeSummary {
 class EspHidReportSink final : public KeyboardReportSink {
  public:
   explicit EspHidReportSink(esp_hidd_dev_t* hid_device = nullptr);
-  void send_report(const HidReport& report) override;
+  bool send_report(const HidReport& report) override;
 
  private:
   esp_hidd_dev_t* hid_device_;
@@ -68,7 +77,8 @@ class KeyboardProbe {
 #endif
 
   void enqueue_stable_key_event(const StableKeyEvent& event);
-  void send_complete_report(const HidReport& report);
+  bool send_complete_report(const HidReport& report, int64_t stable_at_us = 0);
+  bool send_chord(const HidReport& report, uint16_t hold_ms);
   void release_all();
   void synthetic_10k_source_events(std::span<const StableKeyEvent> events);
   void abort_macro();
@@ -102,7 +112,8 @@ class KeyboardProbe {
 #endif
   void send_report_for_usages(std::span<const uint8_t> usages);
   void release_state();
-  void send_report(const HidReport& report);
+  bool transmit_chord(const HidSenderEvent& event);
+  bool send_report(const HidReport& report);
 
   static constexpr size_t kMaxActiveUsages = 6;
 
@@ -127,5 +138,6 @@ class KeyboardProbe {
   StaticSemaphore_t report_sink_mutex_storage_{};
   SemaphoreHandle_t report_sink_mutex_ = nullptr;
   uint32_t hid_queue_overflow_count_ = 0;
+  uint32_t next_chord_ticket_ = 0;
 #endif
 };

@@ -4,7 +4,7 @@ from pathlib import Path
 
 
 ROOT = Path(__file__).resolve().parents[3]
-VERSION = "1.3.5"
+VERSION = "1.5.0"
 
 
 def test_release_version_is_consistent():
@@ -48,10 +48,10 @@ def test_release_version_is_consistent():
     assert driver_info["CFBundleVersion"] == VERSION
     assert release_manifest["product"] == "Cardputer Codex Companion"
     assert release_manifest["version"] == VERSION
-    assert release_manifest["protocol"] == "product-v1"
+    assert release_manifest["protocol"] == "product-v2"
     assert release_manifest["firmware"] == {
         "factory_version": VERSION,
-        "launcher_version": "1.3.7l",
+        "launcher_version": "1.5.0l",
         "minimum_launcher_version": "2.8.0",
         "storage_label": "storage",
         "storage_minimum_bytes": 0x1E0000,
@@ -62,7 +62,7 @@ def test_release_version_is_consistent():
     assert release_manifest["artifacts"]["windows_arm64"].endswith(
         f"{VERSION}-windows-arm64.zip"
     )
-    assert f'WINDOWS_AGENT_VERSION:-{VERSION}' in windows_build
+    assert 'release_value.py" version' in windows_build
     assert 'VIAddVersionKey /LANG=1033 "ProductVersion" "${VERSION}"' in (
         windows_installer
     )

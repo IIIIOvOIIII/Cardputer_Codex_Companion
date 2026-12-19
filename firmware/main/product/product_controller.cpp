@@ -42,11 +42,11 @@ void ProductController::start() {
 #include "esp_heap_caps.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_random.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/queue.h"
 #include "freertos/semphr.h"
 #include "freertos/task.h"
-#include "hal/usb_serial_jtag_ll.h"
 #include "nvs.h"
 #include "nvs_flash.h"
 #include "probe/ble_services.hpp"
@@ -59,7 +59,10 @@ void ProductController::start() {
 #include "product/display_policy.hpp"
 #include "product/device_settings.hpp"
 #include "product/g0_dual_action.hpp"
+#ifdef CARDPUTER_ENABLE_HIL
+#include "hal/usb_serial_jtag_ll.h"
 #include "product/hil_serial_control.hpp"
+#endif
 #include "product/input_router.hpp"
 #include "product/keyboard_matrix.hpp"
 #include "product/macro_engine.hpp"
@@ -236,8 +239,10 @@ std::atomic<uint32_t> g_allocation_failures{0};
 std::unique_ptr<IAudioCapture> g_audio_capture;
 std::unique_ptr<IBleAudioTransport> g_audio_transport;
 std::unique_ptr<MicrophoneController> g_microphone;
+#ifdef CARDPUTER_ENABLE_HIL
 HilSerialCommandParser g_hil_serial_parser;
 HilHidBurst g_hil_hid_burst;
+#endif
 
 class SemaphoreLock {
  public:
@@ -666,10 +671,14 @@ void release_and_apply_input_mode(InputMode mode) {
 
 class ProductMacroSink final : public MacroSink {
  public:
-  void send_hid(const HidReport& report) override {
-    if (g_keyboard.has_value() && ble_keyboard_ready()) {
-      g_keyboard->send_complete_report(report);
-    }
+  bool send_hid(const HidReport& report) override {
+    return g_keyboard.has_value() && ble_keyboard_ready() &&
+           g_keyboard->send_complete_report(report);
+  }
+
+  bool tap_hid(const HidReport& report, uint16_t hold_ms) override {
+    return g_keyboard.has_value() && ble_keyboard_ready() &&
+           g_keyboard->send_chord(report, hold_ms);
   }
 
   void delay_hid(uint16_t delay_ms) override {
@@ -710,8 +719,15 @@ class ProductMacroSink final : public MacroSink {
 
   bool codex_action(CodexAction action) override {
     if (action == CodexAction::none) return false;
-    product_web_queue_codex_action(action);
-    return true;
+    SemaphoreLock lock(g_companion_mutex);
+    if (!lock.locked()) return false;
+    static uint32_t serial = esp_random();
+    if (++serial == 0) ++serial;
+    const bool accepted = g_companion_protocol.queue(
+        action, esp_timer_get_time() / 1000, serial);
+    SemaphoreLock ui(g_ui_mutex);
+    if (ui.locked()) g_ui.set_action_status(g_companion_protocol.outcome());
+    return accepted;
   }
 };
 
@@ -915,7 +931,7 @@ uint8_t current_profile_layer_locked() {
                               g_pressed[kFnPhysicalKey]);
 }
 
-void send_passthrough_report_locked() {
+void send_passthrough_report_locked(int64_t stable_at_us) {
   if (!g_keyboard.has_value() || !ble_keyboard_ready()) return;
   std::array<bool, kPhysicalKeyCount> passthrough = g_pressed;
   if (!g_input_router.safe_profile()) {
@@ -929,15 +945,11 @@ void send_passthrough_report_locked() {
       }
     }
   }
-  g_keyboard->send_complete_report(g_input_router.route(passthrough));
+  g_keyboard->send_complete_report(
+      g_input_router.route(passthrough), stable_at_us);
 }
 
 void keyboard_event(const MatrixKeyEvent& event) {
-  if (g_keyboard.has_value()) {
-    g_keyboard->observe_product_hid_event(
-        static_cast<int64_t>(event.stable_at_ms * 1000),
-        esp_timer_get_time(), true);
-  }
   SemaphoreLock lock(g_input_mutex);
   if (!lock.locked() || event.physical_key >= g_pressed.size()) return;
   g_pressed[event.physical_key] = event.pressed;
@@ -1057,19 +1069,16 @@ void keyboard_event(const MatrixKeyEvent& event) {
       !g_input_router.safe_profile() &&
       product_web_action(layer, event.physical_key, &action) &&
       action.kind != ActionKind::passthrough;
-  ESP_LOGI(kTag, "keyboard key=%u %s layer=%u mapped=%d",
-           static_cast<unsigned>(event.physical_key),
-           event.pressed ? "down" : "up",
-           static_cast<unsigned>(layer),
-           mapped ? 1 : 0);
   if (event.pressed && mapped && g_macro_queue != nullptr) {
     const MacroInvocation invocation{
         .layer = layer,
         .physical_key = event.physical_key,
     };
-    xQueueSend(g_macro_queue, &invocation, 0);
+    if (xQueueSend(g_macro_queue, &invocation, 0) != pdTRUE) {
+      ESP_LOGW(kTag, "macro queue full");
+    }
   }
-  send_passthrough_report_locked();
+  send_passthrough_report_locked(static_cast<int64_t>(event.stable_at_ms) * 1000);
 }
 
 void enqueue_microphone_event(MicrophoneRuntimeEvent event,
@@ -1112,6 +1121,7 @@ G0DispatchResult enqueue_g0_short_press() {
   return G0DispatchResult::fallback;
 }
 
+#ifdef CARDPUTER_ENABLE_HIL
 void poll_hil_serial_control() {
   std::array<uint8_t, 32> input{};
   const uint32_t count =
@@ -1175,6 +1185,7 @@ void advance_hil_hid_burst() {
                 static_cast<unsigned>(g_hil_hid_burst.generated()));
   }
 }
+#endif
 
 void publish_microphone_readiness() {
   const bool ready =
@@ -1366,42 +1377,37 @@ void wifi_status_changed(WifiState state, const char* detail) {
   update_web_status();
 }
 
-void companion_snapshot(std::string_view json) {
+CompanionMessageResult companion_snapshot(std::string_view json, uint64_t* accepted) {
   const uint64_t now_ms =
       static_cast<uint64_t>(esp_timer_get_time()) / 1000;
   CompanionMessageResult result = CompanionMessageResult::invalid;
-  CompanionSnapshot snapshot;
   {
     SemaphoreLock lock(g_companion_mutex);
-    if (!lock.locked()) return;
+    if (!lock.locked()) return CompanionMessageResult::invalid;
+    SemaphoreLock ui_lock(g_ui_mutex);
+    if (!ui_lock.locked()) return CompanionMessageResult::invalid;
     result = g_companion_protocol.apply(json, now_ms);
-    if (result == CompanionMessageResult::snapshot) {
-      snapshot = g_companion_protocol.snapshot();
-    }
-  }
-  ESP_LOGI(kTag, "companion snapshot result=%u",
-           static_cast<unsigned>(result));
-  if (result != CompanionMessageResult::snapshot) return;
-  g_last_companion_ms.store(now_ms);
-  g_companion_state.store(ServiceState::ok);
-  {
-    SemaphoreLock lock(g_ui_mutex);
-    if (lock.locked()) {
-      g_ui.set_companion(ServiceState::ok);
-      g_ui.set_session(snapshot.title, snapshot.cwd, snapshot.state,
-                       snapshot.approvals, snapshot.inputs);
-      g_ui.set_codex(
-          snapshot.model, snapshot.thinking_level, snapshot.fast,
-          std::span<const CodexLimitUsage>(
-              snapshot.limits.data(), snapshot.limit_count));
-      const PetStoreStatus pet = g_pet_store.status();
-      g_ui.set_pet(
-          snapshot.pet_id.empty() ? pet.pet_id : snapshot.pet_id,
-          snapshot.pet_digest.empty() ? pet.digest : snapshot.pet_digest,
-          snapshot.pet_state, pet.last_result);
-    }
+    if (result != CompanionMessageResult::snapshot) return result;
+    const auto& snapshot = g_companion_protocol.snapshot();
+    *accepted = snapshot.sequence;
+    g_last_companion_ms.store(now_ms);
+    g_companion_state.store(ServiceState::ok);
+    g_ui.set_action_status(g_companion_protocol.outcome());
+    g_ui.set_companion(ServiceState::ok);
+    g_ui.set_session(snapshot.title, snapshot.cwd, snapshot.state,
+                     snapshot.approvals, snapshot.inputs);
+    g_ui.set_codex(
+        snapshot.model, snapshot.thinking_level, snapshot.fast,
+        std::span<const CodexLimitUsage>(
+            snapshot.limits.data(), snapshot.limit_count));
+    const PetStoreStatus pet = g_pet_store.status();
+    g_ui.set_pet(
+        snapshot.pet_id.empty() ? pet.pet_id : snapshot.pet_id,
+        snapshot.pet_digest.empty() ? pet.digest : snapshot.pet_digest,
+        snapshot.pet_state, pet.last_result);
   }
   update_web_status();
+  return result;
 }
 
 void companion_heartbeat() {
@@ -1412,7 +1418,6 @@ void companion_heartbeat() {
       update_onboarding_ui_locked();
     }
   }
-  if (g_companion_state.load() != ServiceState::ok) return;
   const uint64_t now_ms =
       static_cast<uint64_t>(esp_timer_get_time()) / 1000;
   SemaphoreLock lock(g_companion_mutex);
@@ -1460,8 +1465,10 @@ void ui_task(void*) {
   uint64_t last_metrics_ms = 0;
   while (true) {
     M5.update();
+#ifdef CARDPUTER_ENABLE_HIL
     poll_hil_serial_control();
     advance_hil_hid_burst();
+#endif
     const uint64_t button_now_ms =
         static_cast<uint64_t>(esp_timer_get_time()) / 1000;
     if (M5.BtnA.wasPressed()) {
@@ -1979,4 +1986,13 @@ void product_runtime_start() {
   ESP_LOGI(kTag, "product runtime started");
 }
 
+
+PendingAction companion_poll(uint64_t now) {
+  SemaphoreLock lock(g_companion_mutex);
+  if (!lock.locked()) return {};
+  const auto pending = g_companion_protocol.poll(now);
+  SemaphoreLock ui(g_ui_mutex);
+  if (ui.locked()) g_ui.set_action_status(g_companion_protocol.outcome());
+  return pending;
+}
 #endif

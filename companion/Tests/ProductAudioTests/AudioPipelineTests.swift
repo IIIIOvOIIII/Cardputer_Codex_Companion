@@ -77,3 +77,32 @@ func testPipelineDecodesGapsResamplesAndFlushesRateChanges() throws {
     assert(!metricFieldNames.contains("samples"))
     assert(!metricFieldNames.contains("payload"))
 }
+
+func testPipelineDeliversAfterSparseLossAndCountsActualWrites() throws {
+    final class CountingSink: AudioSampleSink {
+        var written = 0
+        var short = false
+        func write(samples: UnsafeBufferPointer<Float>) -> Int {
+            let count = samples.count - (short ? 1 : 0)
+            written += count
+            return count
+        }
+        func reset() {}
+    }
+    let sink = CountingSink()
+    let pipeline = AudioPipeline(sink: sink)
+    for n in 0..<10_000 where n == 0 || n % 200 != 0 {
+        pipeline.receive(try makeAudioFrame(
+            sequence: UInt16(n), flags: n == 0 ? [.start] : [], predictor: 500
+        ))
+    }
+    pipeline.waitUntilIdle()
+    let metrics = pipeline.metrics
+    precondition(metrics.rejectedFrames == 0 && metrics.sequenceGaps == 49)
+    precondition(metrics.decodedFrames == 9_944 && sink.written == 9_993 * 912)
+    sink.short = true
+    pipeline.receive(try makeAudioFrame(sequence: 10_000))
+    pipeline.waitUntilIdle()
+    precondition(pipeline.metrics.sinkShortWrites == 1)
+    precondition(pipeline.metrics.outputSamples == UInt64(sink.written))
+}

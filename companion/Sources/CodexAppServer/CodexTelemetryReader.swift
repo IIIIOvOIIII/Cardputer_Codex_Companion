@@ -1,8 +1,11 @@
+import Darwin
 import Foundation
 import ProductContracts
 
 public final class CodexTelemetryReader {
     private let rpc: CodexRPCClient
+    private var cachedConfig: (time: Date, values: [String: Any])?
+    private var tail: RolloutTail?
     private var lastRateAttempt: Date?
     private var lastRateSuccess: Date?
     private var cachedLimits: [CodexLimitUsage] = []
@@ -15,8 +18,14 @@ public final class CodexTelemetryReader {
         thread: [String: Any],
         now: Date
     ) throws -> CodexTelemetry {
-        let configResult = try rpc.request(method: "config/read", params: [:])
-        let config = configResult["config"] as? [String: Any] ?? configResult
+        let config: [String: Any]
+        if let cachedConfig, (0..<30).contains(now.timeIntervalSince(cachedConfig.time)) {
+            config = cachedConfig.values
+        } else {
+            let result = try rpc.request(method: "config/read", params: [:])
+            config = result["config"] as? [String: Any] ?? result
+            cachedConfig = (now, config)
+        }
         let context = readLatestTurnContext(path: thread["path"] as? String)
         let model = context.model
             ?? config["model"] as? String
@@ -150,43 +159,67 @@ public final class CodexTelemetryReader {
         return nil
     }
 
-    private func readLatestTurnContext(
-        path: String?
-    ) -> (model: String?, effort: String?) {
+    private typealias TurnContext = (model: String?, effort: String?)
+
+    private struct RolloutTail {
+        let path: String
+        let info: stat
+        let resume: Int64
+        let context: TurnContext
+    }
+
+    private func readLatestTurnContext(path: String?) -> TurnContext {
         guard let path, !path.isEmpty,
               let handle = FileHandle(forReadingAtPath: path) else {
             return (nil, nil)
         }
         defer { try? handle.close() }
+        var info = stat()
+        guard fstat(handle.fileDescriptor, &info) == 0 else { return (nil, nil) }
+        let end = info.st_size
+        let start = max(0, end - 8 * 1024 * 1024)
+        var offset = start
+        var skipFirst = start > 0
+        var context: TurnContext = (nil, nil)
+        if let tail, tail.path == path, tail.info.st_dev == info.st_dev,
+           tail.info.st_ino == info.st_ino {
+            if end == tail.info.st_size,
+               info.st_mtimespec.tv_sec == tail.info.st_mtimespec.tv_sec,
+               info.st_mtimespec.tv_nsec == tail.info.st_mtimespec.tv_nsec {
+                return tail.context
+            }
+            if end > tail.info.st_size && tail.resume >= start {
+                offset = tail.resume
+                skipFirst = false
+                context = tail.context
+            }
+        }
         do {
-            let end = try handle.seekToEnd()
-            let maximum: UInt64 = 8 * 1024 * 1024
-            let start = end > maximum ? end - maximum : 0
-            try handle.seek(toOffset: start)
-            let data = try handle.readToEnd() ?? Data()
-            guard var text = String(data: data, encoding: .utf8) else {
-                return (nil, nil)
+            try handle.seek(toOffset: UInt64(offset))
+            let data = try handle.read(upToCount: Int(end - offset)) ?? Data()
+            guard data.count == Int(end - offset) else { return (nil, nil) }
+            // The final line can be mid-write, even mid-codepoint. Re-read it on append.
+            let complete = data.lastIndex(of: 10).map { $0 + 1 } ?? 0
+            let begin = skipFirst ? (data.firstIndex(of: 10).map { $0 + 1 } ?? 0) : 0
+            var cursor = complete
+            while cursor > begin {
+                let lineEnd = cursor - 1
+                cursor = data[begin..<lineEnd].lastIndex(of: 10).map { $0 + 1 } ?? begin
+                guard let event = try? JSONSerialization.jsonObject(
+                    with: data[cursor..<lineEnd]
+                ) as? [String: Any],
+                event["type"] as? String == "turn_context",
+                let payload = event["payload"] as? [String: Any] else { continue }
+                context = (payload["model"] as? String, payload["effort"] as? String)
+                break
             }
-            if start > 0, let newline = text.firstIndex(of: "\n") {
-                text.removeSubrange(...newline)
-            }
-            for line in text.split(separator: "\n").reversed() {
-                guard let data = line.data(using: .utf8),
-                      let object = try JSONSerialization.jsonObject(with: data)
-                        as? [String: Any],
-                      object["type"] as? String == "turn_context",
-                      let payload = object["payload"] as? [String: Any] else {
-                    continue
-                }
-                return (
-                    payload["model"] as? String,
-                    payload["effort"] as? String
-                )
-            }
+            tail = RolloutTail(
+                path: path, info: info, resume: offset + Int64(complete), context: context
+            )
+            return context
         } catch {
             return (nil, nil)
         }
-        return (nil, nil)
     }
 
     private struct Slot: Hashable {

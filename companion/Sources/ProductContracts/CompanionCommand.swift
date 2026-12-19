@@ -10,12 +10,18 @@ public enum CompanionCommand: Equatable, Sendable {
     case installAudioDriver
     case uninstallAudioDriver
     case run
+    case pairDevice
+    case checkDevice
     case audioProbe
 
     public static func parse(_ arguments: [String]) throws -> CompanionCommand {
         switch arguments {
         case ["--version"]:
             return .version
+        case ["pair-device"]:
+            return .pairDevice
+        case ["check-device"]:
+            return .checkDevice
         case ["doctor"]:
             return .doctor
         case ["doctor", "audio"]:

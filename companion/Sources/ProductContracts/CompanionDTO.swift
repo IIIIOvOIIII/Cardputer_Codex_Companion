@@ -33,6 +33,11 @@ public enum PetState: String, Codable, CaseIterable, Sendable {
 }
 
 public struct CompanionSnapshot: Codable, Equatable, Sendable {
+    public var turnID: String?
+    public var requestID: String?
+    public var instanceID: String?
+    public var actionAck: UInt32?
+    public var actionOK: Bool?
     public let type: String
     public let sequence: UInt64
     public let sessionID: String
@@ -50,6 +55,11 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
     public let limits: [CodexLimitUsage]?
 
     enum CodingKeys: String, CodingKey {
+        case turnID = "turn_id"
+        case requestID = "request_id"
+        case instanceID = "instance_id"
+        case actionAck = "action_ack"
+        case actionOK = "action_ok"
         case type, sequence, title, cwd, state, approvals, inputs
         case sessionID = "session_id"
         case petID = "pet_id"
@@ -73,9 +83,13 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
         model: String? = nil,
         thinkingLevel: String? = nil,
         fast: Bool? = nil,
-        limits: [CodexLimitUsage]? = nil
+        limits: [CodexLimitUsage]? = nil,
+        turnID: String? = nil,
+        requestID: String? = nil
     ) {
         self.type = "snapshot"
+        self.turnID = turnID
+        self.requestID = requestID
         self.sequence = sequence
         self.sessionID = sessionID
         self.title = title
@@ -96,6 +110,11 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
         let values = try decoder.container(keyedBy: CodingKeys.self)
         type = try values.decodeIfPresent(String.self, forKey: .type)
             ?? "snapshot"
+        turnID = try values.decodeIfPresent(String.self, forKey: .turnID)
+        requestID = try values.decodeIfPresent(String.self, forKey: .requestID)
+        instanceID = try values.decodeIfPresent(String.self, forKey: .instanceID)
+        actionAck = try values.decodeIfPresent(UInt32.self, forKey: .actionAck)
+        actionOK = try values.decodeIfPresent(Bool.self, forKey: .actionOK)
         sequence = try values.decode(UInt64.self, forKey: .sequence)
         sessionID = try values.decode(String.self, forKey: .sessionID)
         title = try values.decode(String.self, forKey: .title)
@@ -121,6 +140,7 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
     }
 
     public func hasSameContent(as other: CompanionSnapshot) -> Bool {
+        turnID == other.turnID && requestID == other.requestID &&
         sessionID == other.sessionID &&
             title == other.title &&
             cwd == other.cwd &&
@@ -151,7 +171,9 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
             model: model,
             thinkingLevel: thinkingLevel,
             fast: fast,
-            limits: limits
+            limits: limits,
+            turnID: turnID,
+            requestID: requestID
         )
     }
 
@@ -170,7 +192,9 @@ public struct CompanionSnapshot: Codable, Equatable, Sendable {
             model: model,
             thinkingLevel: thinkingLevel,
             fast: fast,
-            limits: limits
+            limits: limits,
+            turnID: turnID,
+            requestID: requestID
         )
     }
 }
@@ -188,12 +212,18 @@ public enum RemoteAction: String, Codable, Sendable {
 
 public struct RemoteActionEnvelope: Codable, Sendable {
     public let sequence: UInt64
+    public let targetSequence: UInt64?
+    public let instanceID: String?
+    public let remainingMS: Int?
     public let action: RemoteAction
     public let needsSnapshot: Bool
     public let nextPairing: String?
     public let pinRevision: UInt32?
 
     enum CodingKeys: String, CodingKey {
+        case instanceID = "instance_id"
+        case targetSequence = "target_sequence"
+        case remainingMS = "remaining_ms"
         case sequence, action
         case needsSnapshot = "needs_snapshot"
         case nextPairing = "next_pairing"
@@ -208,5 +238,61 @@ public struct RemoteActionEnvelope: Codable, Sendable {
             nextPairing: nextPairing,
             pinRevision: pinRevision
         )
+    }
+}
+
+// Only a receipt for the exact snapshot on screen authorizes a side effect.
+// Record the outcome before doing more I/O so loss of the reply never repeats it.
+public struct CompanionDelivery {
+    public let instance = UUID().uuidString
+    public private(set) var confirmed: CompanionSnapshot?
+    private var sequence: UInt64 = 0
+    private var receipt: (id: UInt32, success: Bool)?
+    private var force = false
+
+    public init() {}
+
+    public mutating func handle(
+        _ command: RemoteActionEnvelope,
+        elapsed: Duration,
+        execute: (RemoteAction, CompanionSnapshot?) throws -> Void
+    ) {
+        force = force || command.needsSnapshot
+        guard command.action != .none else { return }
+        let navigation = command.action == .selectNext || command.action == .selectPrevious
+        if command.instanceID == nil && navigation {
+            try? execute(command.action, nil)
+            return
+        }
+        guard let id = UInt32(exactly: command.sequence), id != 0 else { return }
+        force = true
+        if receipt?.id == id { return }
+        receipt = (id, false)
+        guard let target = confirmed, command.instanceID == instance,
+              command.targetSequence == target.sequence,
+              let ttl = command.remainingMS, (1...8000).contains(ttl),
+              elapsed < .milliseconds(ttl) else { return }
+        do {
+            try execute(command.action, navigation ? nil : target)
+            receipt = (id, true)
+        } catch {
+            // The negative receipt is sent on the next successful snapshot.
+        }
+    }
+
+    public mutating func outgoing(_ value: CompanionSnapshot) -> CompanionSnapshot? {
+        if !force, let confirmed, confirmed.hasSameContent(as: value) { return nil }
+        sequence += 1
+        var next = value.withSequence(sequence)
+        next.instanceID = instance
+        next.actionAck = receipt?.id
+        next.actionOK = receipt?.success
+        force = true
+        return next
+    }
+
+    public mutating func accepted(_ value: CompanionSnapshot) {
+        confirmed = value
+        force = false
     }
 }

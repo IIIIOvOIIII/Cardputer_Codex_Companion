@@ -6,10 +6,12 @@
 #include "probe/keyboard_probe.hpp"
 
 struct RecordingSink final : KeyboardReportSink {
-  void send_report(const HidReport& report) override {
+  bool send_report(const HidReport& report) override {
     reports.push_back(report);
+    return reports.size() != fail_at;
   }
 
+  size_t fail_at = 0;
   std::vector<HidReport> reports;
 };
 
@@ -48,7 +50,16 @@ int main() {
       .reserved = 0,
       .keys = {0x06, 0x19, 0, 0, 0, 0},
   };
-  probe.send_complete_report(chord);
+  for (size_t failed : {0, 1, 2}) {
+    RecordingSink transport;
+    transport.fail_at = failed;
+    KeyboardProbe device(transport);
+    assert(device.send_chord(chord, 30) == (failed == 0));
+    assert(transport.reports.size() == 2);
+    assert(transport.reports.front() == chord);
+    assert(transport.reports.back() == HidReport{});
+  }
+  assert(probe.send_complete_report(chord));
   assert(sink.reports.size() == 1);
   assert(sink.reports.back() == chord);
   probe.release_all();

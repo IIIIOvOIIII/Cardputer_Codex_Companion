@@ -2,6 +2,8 @@ package app
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"time"
 
 	"github.com/cardputer/codex-companion/windows-agent/internal/codex"
@@ -24,6 +26,10 @@ type PetSynchronizer interface {
 }
 
 type Agent struct {
+	instance        string
+	ack             uint32
+	success         bool
+	force           bool
 	device          DeviceClient
 	codex           CodexClient
 	migratePairing  func(string, uint32) error
@@ -37,10 +43,13 @@ type Agent struct {
 }
 
 func NewAgent(deviceClient DeviceClient, codexClient CodexClient) *Agent {
+	var nonce [16]byte
+	rand.Read(nonce[:])
 	return &Agent{
-		device: deviceClient,
-		codex:  codexClient,
-		now:    time.Now,
+		instance: hex.EncodeToString(nonce[:]),
+		device:   deviceClient,
+		codex:    codexClient,
+		now:      time.Now,
 	}
 }
 
@@ -59,6 +68,7 @@ func (agent *Agent) SetPairingMigrationHandler(
 
 func (agent *Agent) Step(ctx context.Context) error {
 	petAttemptedThisStep := agent.synchronizePetIfDue(ctx)
+	started := agent.now()
 	action, err := agent.device.Heartbeat(ctx)
 	if err != nil {
 		return err
@@ -73,14 +83,12 @@ func (agent *Agent) Step(ctx context.Context) error {
 		}
 		agent.lastPINRevision = action.PINRevision
 	}
+	agent.handle(ctx, action, agent.now().Sub(started))
 	if action.NeedsSnapshot {
-		agent.lastSnapshot = nil
+		agent.force = true
 		if !petAttemptedThisStep {
 			agent.synchronizePet(ctx)
 		}
-	}
-	if err := agent.codex.Perform(ctx, action.Action); err != nil {
-		return err
 	}
 	snapshot, err := agent.codex.Snapshot(ctx)
 	if err != nil {
@@ -88,15 +96,19 @@ func (agent *Agent) Step(ctx context.Context) error {
 	}
 	snapshot.PetID = agent.petResult.PetID
 	snapshot.PetDigest = agent.petResult.Digest
-	if agent.lastSnapshot != nil &&
+	if !agent.force && agent.lastSnapshot != nil &&
 		snapshot.SameContent(*agent.lastSnapshot) {
 		return nil
 	}
 	agent.wireSequence++
 	snapshot.Sequence = agent.wireSequence
+	snapshot.InstanceID = agent.instance
+	snapshot.ActionAck, snapshot.ActionOK = agent.ack, agent.success
+	agent.force = true
 	if err := agent.device.PostStatus(ctx, snapshot); err != nil {
 		return err
 	}
+	agent.force = false
 	posted := snapshot
 	agent.lastSnapshot = &posted
 	return nil
@@ -124,4 +136,35 @@ func (agent *Agent) synchronizePet(ctx context.Context) {
 		delay = 5 * time.Second
 	}
 	agent.nextPetSync = agent.now().Add(delay)
+}
+
+func (agent *Agent) handle(ctx context.Context, action device.ActionEnvelope, elapsed time.Duration) {
+	navigation := action.Action == "select_next" || action.Action == "select_previous"
+	if action.Action == "" || action.Action == "none" {
+		return
+	}
+	if action.InstanceID == "" && navigation {
+		_ = agent.codex.Perform(ctx, action.Action)
+		return
+	}
+	agent.force = true
+	if action.Sequence == 0 || action.Sequence == agent.ack {
+		return
+	}
+	agent.ack, agent.success = action.Sequence, false
+	if agent.lastSnapshot == nil || action.InstanceID != agent.instance ||
+		action.TargetSequence != agent.lastSnapshot.Sequence ||
+		action.RemainingMS < 1 || action.RemainingMS > 8000 ||
+		elapsed >= time.Duration(action.RemainingMS)*time.Millisecond {
+		return
+	}
+	if navigation {
+		agent.success = agent.codex.Perform(ctx, action.Action) == nil
+	} else if adapter, ok := agent.codex.(interface {
+		PerformBound(context.Context, string, codex.Snapshot) error
+	}); ok {
+		limited, cancel := context.WithTimeout(ctx, time.Duration(action.RemainingMS)*time.Millisecond-elapsed)
+		defer cancel()
+		agent.success = adapter.PerformBound(limited, action.Action, *agent.lastSnapshot) == nil
+	}
 }

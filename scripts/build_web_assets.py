@@ -3,7 +3,8 @@ from __future__ import annotations
 
 import argparse
 import html
-import json
+import gzip
+import io
 import os
 from pathlib import Path
 
@@ -12,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "firmware/main/product/web_assets.hpp"
 
 
-def render(release_base_url: str = "") -> str:
+def document_bytes(release_base_url: str = "") -> bytes:
     document_html = (ROOT / "web/src/index.html").read_text()
     css = (ROOT / "web/src/style.css").read_text()
     js = "\n".join(
@@ -27,8 +28,17 @@ def render(release_base_url: str = "") -> str:
     )
     document = document_html.replace("<!--STYLE-->", f"<style>{css}</style>")
     document = document.replace("<!--SCRIPT-->", f"<script>{js}</script>")
-    chunks = [document[i : i + 512] for i in range(0, len(document), 512)]
-    body = "\n".join(f"    {json.dumps(chunk)}" for chunk in chunks)
+    return document.encode("utf-8")
+
+
+def render(release_base_url: str = "") -> str:
+    # Pre-compress once so the device sends straight from flash without a runtime buffer.
+    buffer = io.BytesIO()
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0, compresslevel=9) as archive:
+        archive.write(document_bytes(release_base_url))
+    payload = buffer.getvalue()
+    chunks = [payload[i:i+32] for i in range(0, len(payload), 32)]
+    body = "\n".join('    "' + "".join(f"\\x{byte:02x}" for byte in chunk) + '"' for chunk in chunks)
     return (
         "#pragma once\n\n"
         "#include <cstddef>\n\n"

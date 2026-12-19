@@ -1,5 +1,5 @@
 import CryptoKit
-import Darwin
+import Security
 import Foundation
 import ProductContracts
 import ProductPet
@@ -7,7 +7,56 @@ import ProductPet
 enum LANBridgeError: Error {
     case invalidResponse
     case rejected(Int)
-    case curlFailed(Int32, String)
+    case certificateMismatch
+}
+
+// Each ephemeral session is scoped to one paired device. Only explicit first
+// pairing can learn a new leaf, and subsequent challenges must match it.
+private final class DeviceTrust: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    private let lock = NSLock()
+    private var pinned: String?
+    private var mismatch = false
+
+    init(fingerprint: String?) { pinned = fingerprint }
+
+    var fingerprint: String? { lock.withLock { pinned } }
+    var rejected: Bool { lock.withLock { mismatch } }
+
+    func urlSession(
+        _ session: URLSession,
+        didReceive challenge: URLAuthenticationChallenge,
+        completionHandler: @escaping @Sendable (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+    ) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let trust = challenge.protectionSpace.serverTrust,
+              let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+              let leaf = chain.first else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+            return
+        }
+        let actual = SHA256.hash(data: SecCertificateCopyData(leaf) as Data)
+            .map { String(format: "%02x", $0) }.joined()
+        let allowed = lock.withLock {
+            if pinned == nil { pinned = actual }
+            mismatch = pinned != actual
+            return !mismatch
+        }
+        if allowed {
+            completionHandler(.useCredential, URLCredential(trust: trust))
+        } else {
+            completionHandler(.cancelAuthenticationChallenge, nil)
+        }
+    }
+
+    func urlSession(
+        _ session: URLSession,
+        task: URLSessionTask,
+        willPerformHTTPRedirection response: HTTPURLResponse,
+        newRequest request: URLRequest,
+        completionHandler: @escaping @Sendable (URLRequest?) -> Void
+    ) {
+        completionHandler(nil)
+    }
 }
 
 final class LANBridge: @unchecked Sendable, PetDeviceClient {
@@ -15,9 +64,51 @@ final class LANBridge: @unchecked Sendable, PetDeviceClient {
     private let pairingLock = NSLock()
     private var pairingCode: String
 
-    init(baseURL: URL, pairingCode: String) {
+    private let trust: DeviceTrust
+    private let session: URLSession
+
+    init(baseURL: URL, pairingCode: String, certificateSHA256: String) {
         self.baseURL = baseURL
         self.pairingCode = pairingCode
+        trust = DeviceTrust(fingerprint: certificateSHA256)
+        session = Self.makeSession(trust)
+    }
+
+    private init(firstPair baseURL: URL, pairingCode: String) {
+        self.baseURL = baseURL
+        self.pairingCode = pairingCode
+        trust = DeviceTrust(fingerprint: nil)
+        session = Self.makeSession(trust)
+    }
+
+    private static func makeSession(_ trust: DeviceTrust) -> URLSession {
+        let config = URLSessionConfiguration.ephemeral
+        config.httpMaximumConnectionsPerHost = 1
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.urlCredentialStorage = nil
+        config.timeoutIntervalForResource = 20
+        return URLSession(configuration: config, delegate: trust, delegateQueue: nil)
+    }
+
+    deinit { session.invalidateAndCancel() }
+
+    static func verifyDevice(_ config: Configuration) async throws -> String {
+        guard let url = config.deviceURL, let pairing = config.pairingCode,
+              case .verifyDevice = config.command else {
+            throw ConfigurationError.usage
+        }
+        let client = config.certificateSHA256.map {
+            LANBridge(baseURL: url, pairingCode: pairing, certificateSHA256: $0)
+        } ?? LANBridge(firstPair: url, pairingCode: pairing)
+        let data = try await client.request(method: "GET", path: "api/v1/status", timeout: 15)
+        struct DeviceStatus: Decodable { let product: String }
+        guard try JSONDecoder().decode(DeviceStatus.self, from: data).product == "Cardputer Codex Companion",
+              let fingerprint = client.trust.fingerprint else {
+            throw LANBridgeError.invalidResponse
+        }
+        return fingerprint
     }
 
     func updatePairing(_ pairing: String, revision: UInt32) {
@@ -31,18 +122,28 @@ final class LANBridge: @unchecked Sendable, PetDeviceClient {
 
     func post(_ snapshot: CompanionSnapshot) async throws {
         let data = try JSONEncoder().encode(snapshot)
-        _ = try runCurl(
+        let response = try await request(
             method: "POST",
             path: "api/v1/companion/status",
             headers: ["Content-Type": "application/json"],
             body: data
         )
+        struct Receipt: Decodable {
+            let accepted: Bool
+            let accepted_sequence: UInt64?
+        }
+        let receipt = try JSONDecoder().decode(Receipt.self, from: response)
+        guard receipt.accepted,
+              receipt.accepted_sequence == nil || receipt.accepted_sequence == snapshot.sequence else {
+            throw LANBridgeError.invalidResponse
+        }
     }
 
     func pollAction() async throws -> RemoteActionEnvelope {
-        let data = try runCurl(
+        let data = try await request(
             method: "GET",
-            path: "api/v1/companion/action"
+            path: "api/v1/companion/action",
+            headers: ["X-Companion-Protocol": "2"]
         )
         return try JSONDecoder().decode(
             RemoteActionEnvelope.self,
@@ -51,7 +152,7 @@ final class LANBridge: @unchecked Sendable, PetDeviceClient {
     }
 
     func petStatus() async throws -> DevicePetStatus {
-        let data = try runCurl(
+        let data = try await request(
             method: "GET",
             path: "api/v1/companion/pet"
         )
@@ -79,7 +180,7 @@ final class LANBridge: @unchecked Sendable, PetDeviceClient {
                 sha256: bundle.uploadDigestHex
             )
         )
-        let data = try runCurl(
+        let data = try await request(
             method: "POST",
             path: "api/v1/companion/pet/begin",
             headers: ["Content-Type": "application/json"],
@@ -97,7 +198,7 @@ final class LANBridge: @unchecked Sendable, PetDeviceClient {
         let digest = Data(SHA256.hash(data: data))
             .map { String(format: "%02x", $0) }
             .joined()
-        _ = try runCurl(
+        _ = try await request(
             method: "PUT",
             path: "api/v1/companion/pet/chunk",
             headers: [
@@ -117,7 +218,7 @@ final class LANBridge: @unchecked Sendable, PetDeviceClient {
         let body = try JSONEncoder().encode(
             ["transaction_id": transactionID]
         )
-        let data = try runCurl(
+        let data = try await request(
             method: "POST",
             path: "api/v1/companion/pet/commit",
             headers: ["Content-Type": "application/json"],
@@ -127,134 +228,32 @@ final class LANBridge: @unchecked Sendable, PetDeviceClient {
         return try JSONDecoder().decode(DevicePetStatus.self, from: data)
     }
 
-    private func runCurl(
+    private func request(
         method: String,
         path: String,
         headers: [String: String] = [:],
         body: Data? = nil,
-        timeout: Int = 5
-    ) throws -> Data {
-        let configURL = FileManager.default.temporaryDirectory
-            .appending(path: "cardputer-curl-\(UUID().uuidString).conf")
-        let descriptor = open(
-            configURL.path,
-            O_WRONLY | O_CREAT | O_EXCL,
-            S_IRUSR | S_IWUSR
-        )
-        guard descriptor >= 0 else {
-            throw LANBridgeError.invalidResponse
+        timeout: TimeInterval = 5
+    ) async throws -> Data {
+        guard baseURL.scheme?.lowercased() == "https" else {
+            throw ConfigurationError.invalidDeviceURL
         }
-        let config = curlConfig(
-            method: method,
-            path: path,
-            headers: headers,
-            hasBody: body != nil,
-            timeout: timeout
-        )
-        let configBytes = Array(config.utf8)
-        let wrote = configBytes.withUnsafeBytes {
-            Darwin.write(descriptor, $0.baseAddress, $0.count)
-        }
-        Darwin.close(descriptor)
-        guard wrote == configBytes.count else {
-            try? FileManager.default.removeItem(at: configURL)
-            throw LANBridgeError.invalidResponse
-        }
-        defer { try? FileManager.default.removeItem(at: configURL) }
-
-        let process = Process()
-        let input = Pipe()
-        let output = Pipe()
-        let error = Pipe()
-        process.executableURL = URL(fileURLWithPath: "/usr/bin/curl")
-        process.arguments = ["--config", configURL.path]
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = error
-        defer {
-            try? input.fileHandleForWriting.close()
-            try? output.fileHandleForReading.close()
-            try? error.fileHandleForReading.close()
-        }
-        try process.run()
-        if let body {
-            try input.fileHandleForWriting.write(contentsOf: body)
-        }
-        try input.fileHandleForWriting.close()
-        let response = output.fileHandleForReading.readDataToEndOfFile()
-        let stderr = error.fileHandleForReading.readDataToEndOfFile()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0 else {
-            throw LANBridgeError.curlFailed(
-                process.terminationStatus,
-                String(data: stderr, encoding: .utf8) ?? ""
-            )
-        }
-        guard let separator = response.lastIndex(of: 0x0A),
-              let status = Int(
-                String(data: response[response.index(after: separator)...],
-                       encoding: .utf8) ?? ""
-              ) else {
-            throw LANBridgeError.invalidResponse
-        }
-        guard (200..<300).contains(status) else {
-            throw LANBridgeError.rejected(status)
-        }
-        return Data(response[..<separator])
-    }
-
-    private func curlConfig(
-        method: String,
-        path: String,
-        headers: [String: String],
-        hasBody: Bool,
-        timeout: Int
-    ) -> String {
-        pairingLock.lock()
-        let pairing = pairingCode
-        pairingLock.unlock()
-        var lines = [
-            "silent",
-            "show-error",
-            "insecure",
-            "globoff",
-            "connect-timeout = 5",
-            "max-time = \(timeout)",
-            "request = \(curlQuote(method))",
-            "url = \(curlQuote(baseURL.appending(path: path).absoluteString))",
-            "header = \(curlQuote("X-Cardputer-Pairing: \(pairing)"))",
-            "write-out = \(curlQuote("\n%{http_code}"))",
-        ]
-        for key in headers.keys.sorted() {
-            lines.append(
-                "header = \(curlQuote("\(key): \(headers[key]!)"))"
-            )
-        }
-        if hasBody {
-            lines.append("data-binary = \(curlQuote("@-"))")
-        }
-        return lines.joined(separator: "\n") + "\n"
-    }
-
-    private func curlQuote(_ value: String) -> String {
-        var result = "\""
-        for character in value {
-            switch character {
-            case "\\":
-                result += "\\\\"
-            case "\"":
-                result += "\\\""
-            case "\n":
-                result += "\\n"
-            case "\r":
-                result += "\\r"
-            case "\t":
-                result += "\\t"
-            default:
-                result.append(character)
+        var request = URLRequest(url: baseURL.appending(path: path), timeoutInterval: timeout)
+        request.httpMethod = method
+        request.httpBody = body
+        request.allHTTPHeaderFields = headers
+        request.setValue(pairingLock.withLock { pairingCode }, forHTTPHeaderField: "X-Cardputer-Pairing")
+        do {
+            let (data, response) = try await session.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw LANBridgeError.invalidResponse
             }
+            guard (200..<300).contains(http.statusCode) else {
+                throw LANBridgeError.rejected(http.statusCode)
+            }
+            return data
+        } catch where trust.rejected {
+            throw LANBridgeError.certificateMismatch
         }
-        result += "\""
-        return result
     }
 }

@@ -251,3 +251,28 @@ func TestManualAddressFallbackAndFixtureContract(t *testing.T) {
 		t.Fatalf("fixture contract mismatch: %#v", fixture)
 	}
 }
+
+func TestRejectUnconfirmedSnapshotAndRedirect(t *testing.T) {
+	for _, reply := range []string{`{"accepted":false}`, `{"accepted":true,"accepted_sequence":1}`, "redirect"} {
+		server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/api/v1/companion/status" {
+				t.Error("unexpected redirect")
+				return
+			}
+			if reply == "redirect" {
+				http.Redirect(w, r, "/other", http.StatusTemporaryRedirect)
+				return
+			}
+			_, _ = w.Write([]byte(reply))
+		}))
+		sum := sha256.Sum256(server.Certificate().Raw)
+		client, err := NewClient(server.URL, "87654321", hex.EncodeToString(sum[:]))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if client.PostStatus(context.Background(), map[string]any{"sequence": 2}) == nil {
+			t.Fatal("unexpected confirmation")
+		}
+		server.Close()
+	}
+}

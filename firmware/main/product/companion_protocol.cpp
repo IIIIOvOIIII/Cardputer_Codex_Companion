@@ -1,50 +1,29 @@
 #include "product/companion_protocol.hpp"
-
+#include "product/utf8_clip.hpp"
+#include "cJSON.h"
 #include <algorithm>
-#include <charconv>
-#include <optional>
+#include <memory>
+#include <cmath>
 
 namespace {
-std::optional<std::string_view> string_field(std::string_view json,
-                                             std::string_view name) {
-  const std::string needle = "\"" + std::string(name) + "\":\"";
-  const std::size_t start = json.find(needle);
-  if (start == std::string_view::npos) return std::nullopt;
-  const std::size_t value_start = start + needle.size();
-  const std::size_t end = json.find('"', value_start);
-  if (end == std::string_view::npos) return std::nullopt;
-  return json.substr(value_start, end - value_start);
+const cJSON* field(const cJSON* obj, const char* name) {
+  return cJSON_GetObjectItemCaseSensitive(obj, name);
 }
-
-std::optional<uint64_t> integer_field(std::string_view json,
-                                      std::string_view name) {
-  const std::string needle = "\"" + std::string(name) + "\":";
-  const std::size_t start = json.find(needle);
-  if (start == std::string_view::npos) return std::nullopt;
-  const char* begin = json.data() + start + needle.size();
-  const char* end = json.data() + json.size();
-  uint64_t value = 0;
-  const auto result = std::from_chars(begin, end, value);
-  if (result.ec != std::errc{}) return std::nullopt;
-  return value;
+std::string_view string_field(const cJSON* obj, const char* name) {
+  const auto* item = field(obj, name);
+  return cJSON_IsString(item) ? item->valuestring : "";
 }
-
-std::optional<bool> bool_field(std::string_view json,
-                               std::string_view name) {
-  const std::string needle = "\"" + std::string(name) + "\":";
-  const std::size_t start = json.find(needle);
-  if (start == std::string_view::npos) return std::nullopt;
-  const std::string_view tail = json.substr(start + needle.size());
-  if (tail.starts_with("true")) return true;
-  if (tail.starts_with("false")) return false;
-  return std::nullopt;
+std::optional<uint64_t> integer_field(const cJSON* obj, const char* name) {
+  const auto* item = field(obj, name);
+  if (!cJSON_IsNumber(item)) return {};
+  const double n = item->valuedouble;
+  if (!(n >= 0 && n <= 9007199254740991.0) || n != std::floor(n)) return {};
+  return static_cast<uint64_t>(n);
 }
-
-std::string clipped(std::optional<std::string_view> value,
-                    std::size_t maximum) {
-  return value.has_value()
-             ? std::string(value->substr(0, std::min(value->size(), maximum)))
-             : std::string();
+std::optional<bool> bool_field(const cJSON* obj, const char* name) {
+  const auto* item = field(obj, name);
+  if (!cJSON_IsBool(item)) return {};
+  return cJSON_IsTrue(item);
 }
 
 bool valid_digest(std::string_view value) {
@@ -63,24 +42,24 @@ PetState parse_pet_state(std::string_view value) {
   return PetState::idle;
 }
 
-std::optional<CodexLimitUsage> parse_limit(std::string_view object) {
+std::optional<CodexLimitUsage> parse_limit(const cJSON* object) {
   const auto scope_value = string_field(object, "scope");
   const auto window_value = string_field(object, "window");
   const auto percent = integer_field(object, "used_percent");
-  if (!scope_value || !window_value || !percent || *percent > 100) {
+  if (scope_value.empty() || window_value.empty() || !percent || *percent > 100) {
     return std::nullopt;
   }
   CodexLimitUsage usage;
-  if (*scope_value == "codex") {
+  if (scope_value == "codex") {
     usage.scope = CodexLimitScope::codex;
-  } else if (*scope_value == "spark") {
+  } else if (scope_value == "spark") {
     usage.scope = CodexLimitScope::spark;
   } else {
     return std::nullopt;
   }
-  if (*window_value == "5h") {
+  if (window_value == "5h") {
     usage.window = CodexLimitWindow::five_hours;
-  } else if (*window_value == "weekly") {
+  } else if (window_value == "weekly") {
     usage.window = CodexLimitWindow::weekly;
   } else {
     return std::nullopt;
@@ -89,88 +68,84 @@ std::optional<CodexLimitUsage> parse_limit(std::string_view object) {
   return usage;
 }
 
-uint8_t parse_limits(std::string_view json,
-                     std::array<CodexLimitUsage, 4>& output) {
-  constexpr std::string_view needle = "\"limits\":[";
-  const std::size_t found = json.find(needle);
-  if (found == std::string_view::npos) return 0;
-  std::size_t cursor = found + needle.size();
-  uint8_t inspected = 0;
-  uint8_t accepted = 0;
-  while (cursor < json.size() && inspected < output.size()) {
-    const std::size_t start = json.find('{', cursor);
-    const std::size_t array_end = json.find(']', cursor);
-    if (start == std::string_view::npos ||
-        (array_end != std::string_view::npos && start > array_end)) {
-      break;
-    }
-    bool quoted = false;
-    bool escaped = false;
-    unsigned depth = 0;
-    std::size_t end = start;
-    for (; end < json.size(); ++end) {
-      const char character = json[end];
-      if (quoted) {
-        if (escaped) {
-          escaped = false;
-        } else if (character == '\\') {
-          escaped = true;
-        } else if (character == '"') {
-          quoted = false;
-        }
-        continue;
-      }
-      if (character == '"') {
-        quoted = true;
-      } else if (character == '{') {
-        ++depth;
-      } else if (character == '}' && --depth == 0) {
-        break;
-      }
-    }
-    if (end >= json.size()) break;
-    ++inspected;
-    if (const auto usage = parse_limit(
-            json.substr(start, end - start + 1))) {
-      output[accepted++] = *usage;
-    }
-    cursor = end + 1;
+// Keep parser recursion bounded on the HTTPS task's small stack.
+bool bounded_json(std::string_view input) {
+  unsigned depth = 0;
+  bool quoted = false, escape = false;
+  for (char c : input) {
+    if (escape) { escape = false; continue; }
+    if (quoted && c == '\\') { escape = true; continue; }
+    if (c == '"') quoted = !quoted;
+    if (quoted) continue;
+    if ((c == '{' || c == '[') && ++depth > 6) return false;
+    if ((c == '}' || c == ']') && !depth--) return false;
   }
-  return accepted;
+  return depth == 0 && !quoted;
 }
 }  // namespace
 
-CompanionMessageResult CompanionProtocol::apply(std::string_view json,
+CompanionMessageResult CompanionProtocol::apply(std::string_view body,
                                                 uint64_t now_ms) {
-  if (string_field(json, "type") != std::optional<std::string_view>{"snapshot"}) {
-    return CompanionMessageResult::ignored;
-  }
+  if (body.empty() || body.size() > 4096 || !bounded_json(body))
+    return CompanionMessageResult::invalid;
+  const char* end = nullptr;
+  std::unique_ptr<cJSON, decltype(&cJSON_Delete)> doc(
+      cJSON_ParseWithLengthOpts(body.data(), body.size(), &end, false), cJSON_Delete);
+  const auto* json = doc.get();
+  if (!cJSON_IsObject(json) || body.substr(end - body.data()).find_first_not_of(" \t\r\n")
+      != std::string_view::npos) return CompanionMessageResult::invalid;
+  if (string_field(json,"type") != "snapshot") return CompanionMessageResult::ignored;
   const auto sequence = integer_field(json, "sequence");
-  if (!sequence.has_value()) return CompanionMessageResult::invalid;
-  if (has_snapshot_ && *sequence != snapshot_.sequence + 1 &&
-      !stale(now_ms)) {
+  const auto instance = string_field(json, "instance_id");
+  if (!sequence || !*sequence || instance.size() > 40 ||
+      (field(json, "instance_id") && instance.empty()))
+    return CompanionMessageResult::invalid;
+  // v2 always sends full snapshots. Gaps are safe, old frames are not.
+  if (has_snapshot_ && !stale(now_ms) && instance == snapshot_.instance_id &&
+      (instance.empty() ? (!resync_ && *sequence != snapshot_.sequence + 1)
+                        : *sequence <= snapshot_.sequence)) {
+    resync_ = true;
     return CompanionMessageResult::resync_required;
   }
+  snapshot_.instance_id = instance;
+  snapshot_.action_ack = integer_field(json, "action_ack").value_or(0);
+  snapshot_.action_ok = bool_field(json, "action_ok").value_or(false);
   snapshot_.sequence = *sequence;
-  snapshot_.session_id = clipped(string_field(json, "session_id"), 64);
-  snapshot_.title = clipped(string_field(json, "title"), 64);
-  snapshot_.cwd = clipped(string_field(json, "cwd"), 96);
-  snapshot_.state = clipped(string_field(json, "state"), 24);
+  snapshot_.session_id = utf8_clip(string_field(json, "session_id"), 64);
+  snapshot_.title = utf8_clip(string_field(json, "title"), 64);
+  snapshot_.cwd = utf8_clip(string_field(json, "cwd"), 96);
+  snapshot_.state = utf8_clip(string_field(json, "state"), 24);
   snapshot_.approvals = static_cast<uint8_t>(
       std::min<uint64_t>(integer_field(json, "approvals").value_or(0), 255));
   snapshot_.inputs = static_cast<uint8_t>(
       std::min<uint64_t>(integer_field(json, "inputs").value_or(0), 255));
-  snapshot_.pet_id = clipped(string_field(json, "pet_id"), 64);
-  const std::string digest = clipped(string_field(json, "pet_digest"), 64);
+  snapshot_.pet_id = utf8_clip(string_field(json, "pet_id"), 64);
+  const std::string digest = utf8_clip(string_field(json, "pet_digest"), 64);
   snapshot_.pet_digest = valid_digest(digest) ? digest : "";
   snapshot_.pet_state = parse_pet_state(
-      string_field(json, "pet_state").value_or("idle"));
-  snapshot_.model = clipped(string_field(json, "model"), 32);
+      string_field(json, "pet_state"));
+  snapshot_.model = utf8_clip(string_field(json, "model"), 32);
   snapshot_.thinking_level =
-      clipped(string_field(json, "thinking_level"), 16);
+      utf8_clip(string_field(json, "thinking_level"), 16);
   snapshot_.fast = bool_field(json, "fast");
   snapshot_.limits = {};
-  snapshot_.limit_count = parse_limits(json, snapshot_.limits);
+  snapshot_.limit_count = 0;
+  const cJSON* limits = field(json, "limits");
+  if (cJSON_IsArray(limits)) {
+    unsigned inspected = 0;
+    const cJSON* item;
+    cJSON_ArrayForEach(item, limits) {
+      if (++inspected > snapshot_.limits.size()) break;
+      if (auto row = parse_limit(item)) snapshot_.limits[snapshot_.limit_count++] = *row;
+    }
+  }
+  if (pending_.action != CodexAction::none) {
+    const bool acknowledged = pending_.instance == instance &&
+        pending_.id == snapshot_.action_ack;
+    outcome_ = acknowledged ? (snapshot_.action_ok ? "DONE" : "REJECTED") : "STALE";
+    pending_ = {};
+  }
+  resync_ = false;
   has_snapshot_ = true;
   updated_at_ms_ = now_ms;
   return CompanionMessageResult::snapshot;
@@ -182,11 +157,11 @@ PetState effective_pet_state(bool companion_stale,
 }
 
 void CompanionProtocol::heartbeat(uint64_t now_ms) {
-  if (has_snapshot_) updated_at_ms_ = now_ms;
+  last_contact_ms_ = now_ms;
 }
 
 bool CompanionProtocol::stale(uint64_t now_ms) const {
-  return !has_snapshot_ || now_ms - updated_at_ms_ >= kCompanionStaleAfterMs;
+  return !has_snapshot_ || (now_ms >= updated_at_ms_ && now_ms - updated_at_ms_ >= kCompanionStaleAfterMs);
 }
 
 CodexAction parse_codex_action(std::string_view value) {
@@ -212,4 +187,29 @@ std::string_view codex_action_name(CodexAction action) {
     case CodexAction::none: return "none";
   }
   return "none";
+}
+
+PendingAction CompanionProtocol::poll(uint64_t now) {
+  if (pending_.action != CodexAction::none &&
+      (now >= pending_.expires || resync_ || stale(now))) {
+    pending_ = {};
+    outcome_ = "EXPIRED";
+  }
+  pending_.refresh = needs_snapshot(now);
+  return pending_;
+}
+
+bool CompanionProtocol::queue(CodexAction action, uint64_t now, uint32_t id) {
+  if (poll(now).action != CodexAction::none) {
+    outcome_ = "BUSY";
+    return false;
+  }
+  if (!id || action == CodexAction::none || resync_ || stale(now) ||
+      snapshot_.instance_id.empty() || snapshot_.session_id.empty()) {
+    outcome_ = "NO TARGET";
+    return false;
+  }
+  pending_ = {action, id, snapshot_.instance_id, snapshot_.sequence, now + 8000, false};
+  outcome_ = "PENDING";
+  return true;
 }

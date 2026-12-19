@@ -26,8 +26,13 @@ def load_script():
 def valid_report():
     return {
         "duration_seconds": 600,
-        "captured_frames": 59_900,
-        "received_frames": 59_850,
+        "captured_frames": 31_578,
+        "received_frames": 31_558,
+        "decoded_frames": 31_551,
+        "rejected_frames": 0,
+        "output_samples": 31_571 * 912,
+        "sink_short_writes": 0,
+        "stalled_windows": 0,
         "source_overruns": 10,
         "transport_drops": 20,
         "sequence_gaps": 20,
@@ -192,6 +197,11 @@ def test_gate_rejects_loss_gap_reconnect_and_resource_regressions():
     module = load_script()
     for key, value in [
         ("transport_drops", 1_000),
+        ("decoded_frames", 4_945),
+        ("rejected_frames", 4_975),
+        ("output_samples", 4_531_728),
+        ("sink_short_writes", 1),
+        ("stalled_windows", 1),
         ("max_gap_ms", 151),
         ("ble_reconnects", 1),
         ("hid_generated", 999),
@@ -241,8 +251,10 @@ def test_gate_uses_rate_specific_frame_duration_for_16khz():
     report = valid_report()
     report["duration_seconds"] = 60
     report["sample_rate_hz"] = 16_000
-    report["captured_frames"] = 2_200
-    report["received_frames"] = 2_200
+    report["captured_frames"] = 2_142
+    report["received_frames"] = 2_142
+    report["decoded_frames"] = 2_135
+    report["output_samples"] = 2_135 * 1_344
     report["source_overruns"] = 0
     report["transport_drops"] = 0
     report["sequence_gaps"] = 0

@@ -172,10 +172,12 @@ def test_mac_installer_package_is_self_contained_and_reversible(tmp_path):
 
 def test_lan_bridge_uses_single_action_poll_for_launchd_local_network():
     bridge = (ROOT / "companion/Sources/cardputer-companion/LANBridge.swift").read_text()
-    assert '"/usr/bin/curl"' in bridge
-    assert '"--config"' in bridge
-    assert "LocalTLSDelegate" not in bridge
-    assert "URLSession" not in bridge
+    assert "/usr/bin/curl" not in bridge
+    assert "insecure" not in bridge
+    assert "SecTrustCopyCertificateChain" in bridge
+    assert "URLSessionConfiguration.ephemeral" in bridge
+    assert "willPerformHTTPRedirection" in bridge
+    assert 'path: "api/v1/status"' in bridge
     assert 'path: "api/v1/companion/action"' in bridge
     assert "actionProcess" not in bridge
     assert "api/v1/companion/events" not in bridge
@@ -185,8 +187,12 @@ def test_companion_only_posts_changed_snapshots():
     main = (
         ROOT / "companion/Sources/cardputer-companion/CardputerCompanionMain.swift"
     ).read_text()
-    assert "lastPostedSnapshot" in main
-    assert "hasSameContent" in main
+    delivery = (ROOT / "companion/Sources/ProductContracts/CompanionDTO.swift").read_text()
+    assert "confirmed.hasSameContent(as: value)" in delivery
+    assert "command.needsSnapshot" in delivery
+    outgoing = main.index("delivery.outgoing(current)")
+    posted = main.index("try await bridge.post(snapshot)", outgoing)
+    assert outgoing < posted < main.index("delivery.accepted(snapshot)", posted)
     assert "action.needsSnapshot" in main
     assert "Task.sleep(for: .seconds(2))" in main
 
@@ -216,7 +222,7 @@ def test_companion_snapshot_request_forces_one_pet_attempt_before_snapshot():
         ROOT / "companion/Sources/cardputer-companion/CardputerCompanionMain.swift"
     ).read_text()
     action = main.index("let action = try await bridge.pollAction()")
-    snapshot_request = main.index("if action.needsSnapshot", action)
+    snapshot_request = main.index("delivery.handle(action", action)
     forced_decision = main.index(
         "petSyncCadence.shouldAttempt(",
         snapshot_request,
@@ -224,6 +230,7 @@ def test_companion_snapshot_request_forces_one_pet_attempt_before_snapshot():
     snapshot = main.index("let currentSnapshot", forced_decision)
 
     assert action < snapshot_request < forced_decision < snapshot
+    assert "forced: action.needsSnapshot" in main[forced_decision:snapshot]
     assert "petAttemptedThisLoop" in main
     assert "attemptedThisLoop: petAttemptedThisLoop" in main[
         forced_decision:snapshot
@@ -398,7 +405,7 @@ def test_pet_chunk_body_has_single_owned_allocation():
     assert "command_chunk.assign(" not in store
 
 
-def test_pet_sync_keeps_companion_online_and_closes_curl_pipes():
+def test_pet_sync_keeps_companion_online_and_reuses_connection():
     main = (
         ROOT / "companion/Sources/cardputer-companion/CardputerCompanionMain.swift"
     ).read_text()
@@ -411,8 +418,8 @@ def test_pet_sync_keeps_companion_online_and_closes_curl_pipes():
     assert main.count("try await postSnapshotIfChanged") == 1
     assert "petSyncCadence.shouldAttempt" in main
     assert "note_companion_activity();" in web
-    assert "try? output.fileHandleForReading.close()" in bridge
-    assert "try? error.fileHandleForReading.close()" in bridge
+    assert "session.data(for: request)" in bridge
+    assert "session.invalidateAndCancel()" in bridge
 
 
 def test_authenticated_companion_handlers_refresh_heartbeat():
@@ -433,11 +440,8 @@ def test_authenticated_companion_handlers_refresh_heartbeat():
     )
     for index, (start, end) in enumerate(boundaries):
         handler = web.split(start, 1)[1].split(end, 1)[0]
-        authorization = handler.index(
-            "authorize_request(request, true)"
-            if index == 1
-            else "authorized(request)"
-        )
+        authorization = handler.index("authorized(request)")
+        assert "previous_companion_action" not in handler
         activity = handler.index("note_companion_activity();")
         assert authorization < activity
 

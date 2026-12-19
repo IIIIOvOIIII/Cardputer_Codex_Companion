@@ -1,20 +1,20 @@
 # Cardputer Codex Companion 公共发布
 
-## Factory 1.3.5 和 Launcher 1.3.7l 构建制品
+## Factory 1.5.0 和 Launcher 1.5.0l 构建制品
 
 `release/product-release.json` 是机器可读清单。公共发布包含：
 
-- `Cardputer-Codex-Companion-1.3.5-factory.bin`：从 `0x0` 刷写的
+- `Cardputer-Codex-Companion-1.5.0-factory.bin`：从 `0x0` 刷写的
   Factory 完整镜像；
-- `Cardputer-Codex-Companion-1.3.5-app.bin`：仅升级 Factory 应用分区，
+- `Cardputer-Codex-Companion-1.5.0-app.bin`：仅升级 Factory 应用分区，
   地址 `0x20000`；
-- `Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin` 仅用于无 assets 的新装
-- `Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin` 用于已有足额 assets 的 SD 升级
+- `Cardputer-Codex-Companion-1.5.0l-launcher-fresh.bin` 仅用于无 assets 的新装
+- `Cardputer-Codex-Companion-1.5.0l-launcher-upgrade.bin` 用于已有足额 assets 的 SD 升级
 - `CardputerCompanion-mac-installer/`：macOS App、Agent、HAL 和 AudioBridge；
-- `CardputerCompanion-1.3.5-windows-x64-setup.exe`；
+- `CardputerCompanion-1.5.0-windows-x64-setup.exe`；
 - Windows amd64/ARM64 可移植 ZIP；
-- `CardputerCompanion-1.3.5-web-installer.zip`；
-- `1.3.5-SHA256SUMS`。
+- `CardputerCompanion-1.5.0-web-installer.zip`；
+- `1.5.0-SHA256SUMS`。
 
 ## 安全边界
 
@@ -36,7 +36,7 @@
 
 ```bash
 scripts/verify_product_release.sh
-cd dist && shasum -a 256 -c 1.3.5-SHA256SUMS
+cd dist && shasum -a 256 -c 1.5.0-SHA256SUMS
 ```
 
 门禁覆盖 Python、正常与 sanitizer host、ESP-IDF clean build、内存门槛、Web
@@ -50,15 +50,22 @@ Factory 安装会替换 M5Launcher 及设备配置：
 ```bash
 python -m esptool --chip esp32s3 -b 460800 \
   --before default_reset --after hard_reset \
-  write_flash 0x0 dist/Cardputer-Codex-Companion-1.3.5-factory.bin
+  write_flash 0x0 dist/Cardputer-Codex-Companion-1.5.0-factory.bin
 ```
 
 Launcher 的两种文件均为 `0x621000` 字节。`0x620000` 是安装文件中
 `assets` 的偏移，设备上的地址由 Launcher 分配。新装包以 `CCC-INIT`
 开头，后续为 FF。升级包整个扇区为 FF，依赖 3.1.0 的 SD Update 跳过
 该扇区并复用已有分区。旧小分区需先备份后扩容。
-详见[安装说明](../README.zh-CN.md#launcher-137l)。
+详见[安装说明](../README.zh-CN.md#launcher-150l)。
 
 自动构建不会擅自刷写设备。
 macOS 真机 HIL 与 Windows 真机安装/HIL 是独立运行门禁；没有对应硬件证据时，
 发布报告必须明确标记 pending，不得由交叉编译或静态测试替代。
+
+## 1.5 版本验证
+
+运行 `scripts/test_product_interop.sh`，用 Swift 与 Go 生成完整快照，由固件的 C++ 实现逐条解析并确认动作。
+通信规则见 [v2](../protocol/product-v2/README.md)。公开构建关闭 USB 测试控制。发布前分别核验
+`1.5.0-SHA256SUMS` 和 `1.5.0l-SHA256SUMS`，后者仅含两个 Launcher 文件。
+设备连接后依照[实机验证清单](VALIDATION_150.md)记录各平台结果。测试版保留在预发布渠道。

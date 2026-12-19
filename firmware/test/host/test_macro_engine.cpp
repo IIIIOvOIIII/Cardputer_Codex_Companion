@@ -5,9 +5,10 @@
 #include "product/macro_engine.hpp"
 
 struct RecordingMacroSink final : MacroSink {
-  void send_hid(const HidReport& report) override {
+  bool send_hid(const HidReport& report) override {
     reports.push_back(report);
     events.push_back('H');
+    return reports.size() != fail_at;
   }
   void delay_hid(uint16_t delay_ms) override {
     delays.push_back(delay_ms);
@@ -24,6 +25,7 @@ struct RecordingMacroSink final : MacroSink {
     last_codex = action;
     return true;
   }
+  size_t fail_at = 0;
   std::vector<HidReport> reports;
   std::vector<uint16_t> delays;
   std::vector<char> events;
@@ -49,6 +51,15 @@ int main() {
   assert(sink.reports[1] == HidReport{});
   assert((sink.events == std::vector<char>{'H', 'D', 'H'}));
   assert(sink.delays[0] >= 20);
+
+  for (size_t failed : {1, 2}) {
+    RecordingMacroSink broken;
+    broken.fail_at = failed;
+    MacroEngine failing(broken);
+    assert(failing.execute(chord) == MacroResult::unavailable);
+    assert(broken.reports.size() == 2);
+    assert(broken.reports.back() == HidReport{});
+  }
 
   RecordingMacroSink ascii_sink;
   MacroEngine ascii_engine(ascii_sink);

@@ -1,7 +1,8 @@
 import importlib.util
 import json
-import stat
-import subprocess
+import hashlib
+import ssl
+from unittest.mock import Mock
 from pathlib import Path
 
 import pytest
@@ -60,36 +61,39 @@ def test_g0_config_is_single_key_and_retains_disabled_chord():
         module.g0_config(True, 4, 0)
 
 
-def test_curl_config_hides_pin_from_process_arguments_and_is_mode_0600():
+def test_pinned_connection_sends_no_pin_to_wrong_device(monkeypatch):
     module = load_script()
-    pairing = "12345678"
-    captured_path = None
-
-    def fake_run(arguments, **kwargs):
-        nonlocal captured_path
-        assert pairing not in " ".join(str(value) for value in arguments)
-        captured_path = Path(
-            arguments[arguments.index("--config") + 1]
-        )
-        assert stat.S_IMODE(captured_path.stat().st_mode) == 0o600
-        assert pairing in captured_path.read_text()
-        return subprocess.CompletedProcess(
-            arguments,
-            0,
-            stdout='{"saved":true}',
-            stderr="",
-        )
-
-    assert module.curl_json(
-        "https://192.168.1.195",
-        pairing,
-        "/api/v1/settings/g0-chord",
-        method="PUT",
-        payload={"enabled": True, "modifiers": 4, "usages": [25]},
-        run=fake_run,
-    ) == {"saved": True}
-    assert captured_path is not None
-    assert not captured_path.exists()
+    # Public root as an offline stand-in for a pinned DER leaf.
+    leaf = ssl.create_default_context().get_ca_certs(binary_form=True)[0]
+    digest = hashlib.sha256(leaf).hexdigest()
+    monkeypatch.setattr(module.ssl, "get_server_certificate",
+                        lambda *a, **kw: ssl.DER_cert_to_PEM_cert(leaf))
+    transport = Mock()
+    factory = Mock(return_value=transport)
+    monkeypatch.setattr(module.http.client, "HTTPSConnection", factory)
+    process = Mock(side_effect=AssertionError("unexpected subprocess"))
+    monkeypatch.setattr(module.subprocess, "run", process)
+    pin = "12345678"
+    url = "https://cardputer.local"
+    with pytest.raises(ValueError, match="mismatch"):
+        module.PinnedDevice(url, pin, "0" * 64)
+    factory.assert_not_called()
+    client = module.PinnedDevice(url, pin, digest)
+    assert client.context.verify_mode == ssl.CERT_REQUIRED
+    transport.sock.getpeercert.return_value = b"different certificate"
+    with pytest.raises(ValueError, match="mismatch"):
+        client.request("/api/v1/status")
+    transport.request.assert_not_called()
+    transport.sock.getpeercert.return_value = leaf
+    response = transport.getresponse.return_value
+    response.status = 200
+    response.read.return_value = b'{"saved":true}'
+    assert client.request("/api/v1/settings/g0-chord", method="PUT",
+                          payload={"enabled": True}) == {"saved": True}
+    sent = transport.request.call_args
+    assert sent.kwargs["headers"]["X-Cardputer-Pairing"] == pin
+    assert pin not in str(sent.args) and pin not in str(sent.kwargs["body"])
+    process.assert_not_called()
 
 
 def test_report_records_only_metrics_and_detects_reset_or_queue_failure():
@@ -103,16 +107,19 @@ def test_report_records_only_metrics_and_detects_reset_or_queue_failure():
     report = module.build_report(
         lines,
         before_state="READY",
-        after_state="STARTING",
+        after_state="LIVE24",
         command_result="queued",
+        host_chord_received=True,
         elapsed_ms=43,
     )
     assert report == {
         "microphone_before": "READY",
-        "microphone_after": "STARTING",
+        "microphone_after": "LIVE24",
         "microphone_transitioned": True,
         "command_result": "queued",
         "completed": True,
+        "ble_chord_sent": True,
+        "host_chord_received": True,
         "elapsed_ms": 43,
         "boot_count": 0,
         "reset_reason": "none",
@@ -142,10 +149,12 @@ def test_report_gate_requires_mic_transition_and_completion():
     module = load_script()
     base = {
         "microphone_before": "READY",
-        "microphone_after": "STARTING",
+        "microphone_after": "LIVE24",
         "microphone_transitioned": True,
         "command_result": "queued",
         "completed": True,
+        "ble_chord_sent": True,
+        "host_chord_received": True,
         "elapsed_ms": 30,
         "boot_count": 0,
         "reset_reason": "none",
@@ -155,6 +164,8 @@ def test_report_gate_requires_mic_transition_and_completion():
     for key, value in (
         ("microphone_transitioned", False),
         ("completed", False),
+        ("ble_chord_sent", False),
+        ("host_chord_received", False),
         ("command_result", "fallback"),
         ("hid_queue_failure_delta", 1),
     ):
@@ -168,7 +179,7 @@ def test_disabled_report_requires_mic_only_and_no_hid_activity():
     module = load_script()
     report = {
         "microphone_before": "READY",
-        "microphone_after": "STARTING",
+        "microphone_after": "LIVE24",
         "microphone_transitioned": True,
         "command_result": "mic_only",
         "completed": False,
@@ -221,6 +232,7 @@ def test_stress_report_counts_repeated_actions_and_g0_stack_headroom():
         stress_lines(),
         expected_iterations=20,
         microphone_transition_count=20,
+        host_chord_count=20,
         elapsed_ms=12345,
     )
 
@@ -228,6 +240,9 @@ def test_stress_report_counts_repeated_actions_and_g0_stack_headroom():
         "expected_iterations": 20,
         "acknowledgement_count": 20,
         "completion_count": 20,
+        "queued_count": 20,
+        "ble_chord_count": 20,
+        "host_chord_count": 20,
         "microphone_transition_count": 20,
         "boot_count": 0,
         "reset_reason": "none",
@@ -250,6 +265,9 @@ def test_stress_report_counts_repeated_actions_and_g0_stack_headroom():
     [
         ("acknowledgement_count", 19, "acknowledgement"),
         ("completion_count", 19, "completion"),
+        ("queued_count", 19, "queue"),
+        ("ble_chord_count", 19, "BLE"),
+        ("host_chord_count", 19, "host"),
         ("microphone_transition_count", 19, "microphone"),
         ("boot_count", 1, "reset"),
         ("hid_queue_failure_delta", 1, "queue"),
@@ -264,6 +282,7 @@ def test_stress_gate_rejects_any_incomplete_or_unsafe_iteration(
         stress_lines(),
         expected_iterations=20,
         microphone_transition_count=20,
+        host_chord_count=20,
         elapsed_ms=12345,
     )
     report[field] = value
@@ -294,3 +313,47 @@ def test_iterations_are_bounded_and_disabled_mode_is_single_click(tmp_path):
         module.parse_args(
             [*common, "--disabled", "--iterations", "2"]
         )
+
+
+@pytest.mark.parametrize("result", ["2", "0", "11", "", "1x"])
+def test_failed_or_invalid_completion_cannot_pass_either_gate(result):
+    module = load_script()
+    lines = [line.replace("result=1", "result=" + result)
+             for line in stress_lines(iterations=1)]
+    single = module.build_report(
+        lines, before_state="READY", after_state="LIVE16",
+        command_result="queued", elapsed_ms=100, host_chord_received=True,
+    )
+    with pytest.raises(ValueError, match="BLE"):
+        module.validate_report(single)
+    repeated = module.build_stress_report(
+        lines, expected_iterations=1, microphone_transition_count=1,
+        host_chord_count=1, elapsed_ms=100,
+    )
+    with pytest.raises(ValueError, match="BLE"):
+        module.validate_stress_report(repeated, expected_iterations=1)
+
+
+def test_no_transport_or_host_evidence_means_no_pass():
+    module = load_script()
+    lines = stress_lines(iterations=1)
+    kwargs = dict(before_state="READY", after_state="LIVE24",
+                  command_result="queued", elapsed_ms=200)
+    with pytest.raises(ValueError, match="host"):
+        module.validate_report(module.build_report(lines, **kwargs))
+    with pytest.raises(ValueError, match="queue"):
+        module.validate_report(module.build_report(
+            lines[:3], host_chord_received=True, **kwargs,
+        ))
+    with pytest.raises(ValueError, match="microphone"):
+        module.validate_report(module.build_report(
+            lines, host_chord_received=True,
+            **{**kwargs, "after_state": "ERROR"},
+        ))
+    lines[1] = "HIL G0 CLICK FALLBACK"
+    stress = module.build_stress_report(
+        lines, expected_iterations=1, microphone_transition_count=1,
+        host_chord_count=1, elapsed_ms=100,
+    )
+    with pytest.raises(ValueError, match="queue"):
+        module.validate_stress_report(stress, expected_iterations=1)

@@ -3,8 +3,8 @@ set -euo pipefail
 
 repo_root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "${repo_root}"
-version="1.3.5"
-launcher_version="1.3.7l"
+version="$(python3 tools/product/release_value.py version)"
+launcher_version="$(python3 tools/product/release_value.py firmware.launcher_version)"
 export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1577836800}"
 
 python3 tools/product/verify_public_artifacts.py --dist dist
@@ -30,7 +30,8 @@ cmake --build build/product-host-sanitize -j
 ctest --test-dir build/product-host-sanitize --output-on-failure
 
 python3 scripts/build_web_assets.py --check
-node --test web/tests/device_api.test.js
+node --test web/tests/*.test.js
+scripts/test_product_interop.sh
 
 rm -f firmware/sdkconfig firmware/sdkconfig.old
 if [[ -f firmware/build/CMakeCache.txt ]]; then
@@ -41,8 +42,8 @@ if [[ -f firmware/build/CMakeCache.txt ]]; then
 fi
 (
   cd firmware
-  ../scripts/phase0/idf.sh -B build set-target esp32s3
-  ../scripts/phase0/idf.sh -B build build
+  ../scripts/phase0/idf.sh -B build -D CARDPUTER_ENABLE_HIL=OFF set-target esp32s3
+  ../scripts/phase0/idf.sh -B build -D CARDPUTER_ENABLE_HIL=OFF build
 )
 python3 tools/product/verify_partition_layout.py
 idf_python="$(
@@ -74,6 +75,9 @@ if [[ -f firmware/build-launcher/CMakeCache.txt ]]; then
   )
 fi
 scripts/package_product_firmware.sh
+python3 tools/product/verify_release_input_privacy.py \
+  firmware/build/cardputer_codex_companion.bin \
+  firmware/build-launcher/cardputer_codex_companion.bin
 scripts/build_companion.sh
 scripts/package_mac_installer.sh
 scripts/package_windows_agent.sh
@@ -162,6 +166,8 @@ if git grep -n -I -E 'PHASE 0 / NOT FOR RELEASE|NSPasteboard|Command-V' \
 fi
 
 git diff --check
+mac_archive="$(python3 tools/product/release_value.py artifacts.macos_archive)"
+ditto -c -k --keepParent dist/CardputerCompanion-mac-installer "dist/${mac_archive}"
 (
   cd dist
   shasum -a 256 \
@@ -174,6 +180,7 @@ git diff --check
     CardputerCompanion.app/Contents/MacOS/cardputer-companion \
     CardputerCompanion.app/Contents/Resources/CardputerAudioBridge \
     CardputerCompanion.app/Contents/Resources/CardputerCodexMicrophone.driver/Contents/MacOS/CardputerCodexMicrophone \
+    "${mac_archive}" \
     CardputerCompanion-mac-installer/install.sh \
     CardputerCompanion-mac-installer/installer/mac_installer.py \
     "CardputerCompanion-${version}-windows-amd64.zip" \
@@ -184,6 +191,8 @@ git diff --check
 (
   cd dist
   shasum -a 256 -c "${version}-SHA256SUMS"
+  shasum -a 256 "Cardputer-Codex-Companion-${launcher_version}-launcher-"{fresh,upgrade}.bin > "${launcher_version}-SHA256SUMS"
+  shasum -a 256 -c "${launcher_version}-SHA256SUMS"
 )
 python3 tools/product/verify_public_artifacts.py \
   --dist dist \

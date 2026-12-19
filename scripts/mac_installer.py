@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 import plistlib
+import re
 import shutil
 import stat
 import subprocess
@@ -30,7 +31,7 @@ APP_ID = "com.lynx.cardputer-companion"
 DRIVER_NAME = "CardputerCodexMicrophone.driver"
 BRIDGE_NAME = "com.lynx.cardputer-audio-bridge"
 CONFIG_DIRECTORY = "CardputerCodexCompanion"
-EXPECTED_VERSION = "1.3.5"
+EXPECTED_VERSION = "1.5.0"
 SUDO_PROMPTS = {
     "install": (
         "macOS administrator password "
@@ -143,6 +144,8 @@ def validate_device_url(value: object) -> str:
         or not parsed.hostname
         or parsed.username is not None
         or parsed.password is not None
+        or parsed.path not in ("", "/")
+        or parsed.params
         or parsed.query
         or parsed.fragment
     ):
@@ -174,11 +177,17 @@ def validate_config(value: object) -> Dict[str, object]:
     revision = value.get("pin_revision", 0)
     if not isinstance(revision, int) or isinstance(revision, bool) or revision < 0:
         raise InstallerError("pin_revision must be a non-negative integer")
-    return {
+    result = {
         "device": device,
         "pairing": pairing,
         "pin_revision": revision,
     }
+    if "certificate_sha256" in value:
+        digest = value["certificate_sha256"]
+        if not isinstance(digest, str) or not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+            raise InstallerError("invalid device certificate fingerprint")
+        result["certificate_sha256"] = digest.lower()
+    return result
 
 
 def read_config(path: Path, *, require_private: bool) -> Dict[str, object]:
@@ -494,6 +503,8 @@ def install(
     paths: InstallerPaths,
     source_app: Path,
     config: Dict[str, object],
+    *,
+    re_pair: bool = False,
 ) -> None:
     validate_app(source_app, paths)
     validated = validate_config(config)
@@ -512,6 +523,8 @@ def install(
     audio_installed = False
     try:
         validate_app(paths.app, paths)
+        if paths.test_root is None:
+            validated = pair_for_install(paths, validated, re_pair=re_pair)
         write_config(validated, paths.config)
         paths.logs.mkdir(parents=True, exist_ok=True)
         run_audio_helper(paths.app, "install", paths)
@@ -679,42 +692,74 @@ def launch_agent_status(paths: InstallerPaths) -> tuple[str, bool]:
     return f"AGENT {state.upper()}{suffix}", False
 
 
-def authenticated_lan_status(
+def verify_device(
+    executable: Path,
     config: Dict[str, object],
     *,
-    curl_path: Path = Path("/usr/bin/curl"),
-) -> tuple[str, bool]:
-    device = str(config["device"])
-    pairing = str(config["pairing"])
-    curl_config = "\n".join(
-        (
-            "silent",
-            "show-error",
-            "insecure",
-            "max-time = 5",
-            'output = "/dev/null"',
-            'write-out = "%{http_code}"',
-            f'header = "X-Cardputer-Pairing: {pairing}"',
-            f'url = "{device}/api/v1/profiles"',
-            "",
+    first_pair: bool,
+) -> str:
+    expected = config.get("certificate_sha256")
+    if not expected and not first_pair:
+        raise InstallerError("LAN PAIRING REQUIRED (install --re-pair)")
+    try:
+        result = subprocess.run(
+            [str(executable), "pair-device" if first_pair else "check-device"],
+            input=json.dumps(config),
+            capture_output=True,
+            text=True,
+            timeout=25,
         )
-    )
-    result = subprocess.run(
-        [str(curl_path), "--config", "-"],
-        input=curl_config,
-        capture_output=True,
-        text=True,
-    )
-    code = result.stdout.strip()
+    except (OSError, subprocess.TimeoutExpired) as error:
+        raise InstallerError("LAN UNREACHABLE") from error
+    if result.returncode == 77:
+        raise InstallerError("LAN CERTIFICATE MISMATCH (verify device before install --re-pair)")
     if result.returncode != 0:
-        return "LAN UNREACHABLE", False
-    if code != "200":
-        return f"LAN HTTP-{code or 'ERROR'}", False
+        if result.stderr.strip() == "Device HTTP-401":
+            raise InstallerError("LAN HTTP-401")
+        raise InstallerError("LAN UNREACHABLE (check Local Network permission and device IP)")
+    digest = result.stdout.strip()
+    if not re.fullmatch(r"[a-f0-9]{64}", digest) or (expected and digest != expected):
+        raise InstallerError("LAN INVALID CERTIFICATE")
+    return digest
+
+
+def pair_for_install(
+    paths: InstallerPaths,
+    config: Dict[str, object],
+    *,
+    re_pair: bool,
+) -> Dict[str, object]:
+    config = dict(config)
+    if re_pair:
+        config.pop("certificate_sha256", None)
+    elif paths.config.exists():
+        old = read_config(paths.config, require_private=True)
+        expected = old.get("certificate_sha256")
+        if not expected:
+            raise InstallerError("Existing config needs explicit pairing. Run install --re-pair.")
+        if config.get("certificate_sha256", expected) != expected:
+            raise InstallerError("Verify the device before install --re-pair.")
+        config["certificate_sha256"] = expected
+    config["certificate_sha256"] = verify_device(
+        app_resources(paths.app)["executable"], config,
+        first_pair="certificate_sha256" not in config,
+    )
+    return config
+
+
+def authenticated_lan_status(
+    config: Dict[str, object], *, executable: Path,
+) -> tuple[str, bool]:
+    try:
+        verify_device(executable, config, first_pair=False)
+    except InstallerError as error:
+        return str(error), False
     return "LAN AUTHENTICATED", True
 
 
 def status(paths: InstallerPaths) -> int:
     healthy = True
+    app_valid = False
     if paths.app.is_dir():
         try:
             validate_app(paths.app, paths)
@@ -722,6 +767,7 @@ def status(paths: InstallerPaths) -> int:
             print("APP INVALID")
             healthy = False
         else:
+            app_valid = True
             print("APP OK")
     else:
         print("APP MISSING")
@@ -768,7 +814,12 @@ def status(paths: InstallerPaths) -> int:
     elif paths.test_root is not None:
         print("LAN TEST-SKIPPED")
     else:
-        lan_line, lan_ok = authenticated_lan_status(config)
+        if not app_valid:
+            print("LAN APP INVALID")
+            return 1
+        lan_line, lan_ok = authenticated_lan_status(
+            config, executable=app_resources(paths.app)["executable"],
+        )
         print(lan_line)
         healthy = healthy and lan_ok
     return 0 if healthy else 1
@@ -780,6 +831,10 @@ def parse_arguments(arguments: list[str]) -> argparse.Namespace:
     )
     commands = parser.add_subparsers(dest="command", required=True)
     install_parser = commands.add_parser("install")
+    install_parser.add_argument(
+        "--re-pair", action="store_true",
+        help="explicitly replace the pinned device certificate after verifying the device",
+    )
     install_parser.add_argument("--app", type=Path)
     install_parser.add_argument("--config", type=Path)
     commands.add_parser("status")
@@ -810,7 +865,7 @@ def main(arguments: Optional[list[str]] = None) -> int:
             if args.config is not None
             else interactive_config()
         )
-        install(paths, source_app, config)
+        install(paths, source_app, config, re_pair=args.re_pair)
         return 0
     except InstallerError as error:
         print(f"mac installer: {error}", file=sys.stderr)

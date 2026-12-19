@@ -168,6 +168,7 @@ func TestAdapterRoutesSupportedActionsAndNormalizesActiveSession(t *testing.T) {
 			"account/rateLimits/read": {},
 			"thread/read": {
 				"thread": map[string]any{
+					"id": "thread-1",
 					"turns": []any{
 						map[string]any{
 							"id":     "turn-1",
@@ -190,11 +191,18 @@ func TestAdapterRoutesSupportedActionsAndNormalizesActiveSession(t *testing.T) {
 		t.Fatalf("snapshot mismatch: %#v", snapshot)
 	}
 	for _, action := range []string{
-		"select_next", "select_previous", "interrupt", "approve", "reject",
-		"none", "new", "provide_input",
+		"select_next", "select_previous", "none",
 	} {
 		if err := adapter.Perform(context.Background(), action); err != nil {
 			t.Fatalf("perform %s: %v", action, err)
+		}
+	}
+	for _, action := range []string{"interrupt", "approve", "reject"} {
+		if adapter.Perform(context.Background(), action) == nil {
+			t.Fatalf("unbound %s", action)
+		}
+		if err := adapter.PerformBound(context.Background(), action, snapshot); err != nil {
+			t.Fatal(err)
 		}
 	}
 	if rpc.approvals != 1 || rpc.rejections != 1 ||
@@ -229,8 +237,9 @@ func (rpc *fakeRPC) Request(
 	return rpc.results[method], nil
 }
 
-func (rpc *fakeRPC) RespondToPendingApproval(
-	_ context.Context,
+func (rpc *fakeRPC) ApprovalID(thread, turn string) string { return "request-1" }
+func (rpc *fakeRPC) Respond(
+	_ context.Context, thread, turn, request string,
 	approved bool,
 ) error {
 	if approved {
@@ -260,15 +269,29 @@ func TestJSONRPCHelperProcess(t *testing.T) {
 	}
 	scanner := bufio.NewScanner(os.Stdin)
 	encoder := json.NewEncoder(os.Stdout)
+	var replies []string
 	for scanner.Scan() {
 		var request map[string]any
 		if json.Unmarshal(scanner.Bytes(), &request) != nil {
 			continue
 		}
 		method, _ := request["method"].(string)
+		if method == "" && request["result"] != nil {
+			decision := objectValue(request["result"])["decision"]
+			replies = append(replies, fmt.Sprintf("%T:%v:%v", request["id"], request["id"], decision))
+			continue
+		}
+		if method == "test/approvals" {
+			for thread, id := range map[string]any{"A": 17, "B": "17"} {
+				_ = encoder.Encode(map[string]any{"method": "item/fileChange/requestApproval", "id": id, "params": map[string]any{"threadId": thread, "turnId": "turn"}})
+			}
+		}
 		if method == "initialize" &&
 			os.Getenv("CARDPUTER_JSONRPC_EXIT_EARLY") == "true" {
 			os.Exit(7)
+		}
+		if method == "turn/interrupt" {
+			os.Exit(9)
 		}
 		if request["id"] == nil {
 			continue
@@ -283,6 +306,9 @@ func TestJSONRPCHelperProcess(t *testing.T) {
 		}
 		params, _ := request["params"].(map[string]any)
 		result := map[string]any{}
+		if method == "test/replies" {
+			result["replies"] = replies
+		}
 		if method == "test/echo" {
 			result["value"] = params["value"]
 		}
@@ -293,4 +319,197 @@ func TestJSONRPCHelperProcess(t *testing.T) {
 		})
 	}
 	os.Exit(0)
+}
+
+func TestManualSelectionSurvivesReorderAndFallsBackOnRemoval(t *testing.T) {
+	active := map[string]any{"id": "A", "status": map[string]any{"type": "active"}}
+	idle := map[string]any{"id": "B", "status": map[string]any{"type": "idle"}}
+	rows := map[string]any{"data": []any{active, idle}}
+	rpc := &fakeRPC{results: map[string]map[string]any{"thread/list": rows}}
+	adapter := NewAdapter(rpc)
+	ctx := context.Background()
+	expect := func(id string) {
+		t.Helper()
+		value, err := adapter.Snapshot(ctx)
+		if err != nil || value.SessionID != id {
+			t.Fatalf("expected %s got %q (%v)", id, value.SessionID, err)
+		}
+	}
+	expect("A")
+	if err := adapter.Perform(ctx, "select_next"); err != nil {
+		t.Fatal(err)
+	}
+	expect("B")
+	rows["data"] = []any{idle, active}
+	expect("B")
+	rows["data"] = []any{active}
+	expect("A")
+}
+
+func TestBoundActionRejectsStaleTargets(t *testing.T) {
+	turn := map[string]any{"id": "t", "status": "inProgress"}
+	thread := map[string]any{"id": "A", "turns": []any{turn}, "status": map[string]any{"type": "active", "activeFlags": []string{"waitingOnApproval"}}}
+	rpc := &fakeRPC{results: map[string]map[string]any{"thread/list": {"data": []any{thread}}, "thread/read": {"thread": thread}}}
+	adapter := NewAdapter(rpc)
+	ctx := context.Background()
+	snapshot, err := adapter.Snapshot(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.TurnID != "t" || snapshot.RequestID != "request-1" {
+		t.Fatalf("unbound snapshot: %#v", snapshot)
+	}
+	stale := snapshot
+	stale.RequestID = "old"
+	if adapter.PerformBound(ctx, "approve", stale) == nil {
+		t.Fatal("stale approval accepted")
+	}
+	stale = snapshot
+	stale.SessionID = "B"
+	if adapter.PerformBound(ctx, "reject", stale) == nil {
+		t.Fatal("wrong thread accepted")
+	}
+	turn["id"] = "new"
+	if adapter.PerformBound(ctx, "interrupt", snapshot) == nil {
+		t.Fatal("stale turn interrupted")
+	}
+	thread["turns"] = []any{turn, map[string]any{"id": "t", "status": "inProgress"}}
+	if adapter.PerformBound(ctx, "interrupt", snapshot) == nil {
+		t.Fatal("ambiguous turn interrupted")
+	}
+	if rpc.approvals+rpc.rejections+rpc.calls["turn/interrupt"] != 0 {
+		t.Fatal("issued command to an invalid target")
+	}
+}
+
+func TestApprovalHandlesAreBoundAndCleared(t *testing.T) {
+	p := NewProcess("unused")
+	observe := func(id, thread string) {
+		t.Helper()
+		if err := p.observe("item/fileChange/requestApproval", map[string]any{"id": id, "params": map[string]any{"threadId": thread, "turnId": "turn"}}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	observe("1", "A")
+	a := p.ApprovalID("A", "turn")
+	observe("2", "B")
+	if a == "" || a == p.ApprovalID("B", "turn") || a != p.ApprovalID("A", "turn") {
+		t.Fatal("lost interleaved approval")
+	}
+	observe("3", "A")
+	if p.ApprovalID("A", "turn") != "" {
+		t.Fatal("ambiguous approval")
+	}
+	if err := p.observe("serverRequest/resolved", map[string]any{"params": map[string]any{"requestId": "3"}}); err != nil {
+		t.Fatal(err)
+	}
+	if p.ApprovalID("A", "turn") != a {
+		t.Fatal("wrong approval resolved")
+	}
+	if err := p.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if p.ApprovalID("A", "turn") != "" {
+		t.Fatal("pending approval survived disconnect")
+	}
+	observe("1", "A")
+	if p.ApprovalID("A", "turn") == a {
+		t.Fatal("approval handle was reused")
+	}
+}
+
+func TestInterruptNotReplayedWhenChildExits(t *testing.T) {
+	var starts atomic.Int32
+	p := NewProcessWithCommand(func() *exec.Cmd { starts.Add(1); return helperCommand(t, false)() })
+	t.Cleanup(func() { _ = p.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if err := p.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Request(ctx, "turn/interrupt", nil); err == nil || starts.Load() != 1 {
+		t.Fatalf("uncertain command was replayed %v (%d)", err, starts.Load())
+	}
+	if _, err := p.Request(ctx, "test/echo", map[string]any{"value": "recovered"}); err != nil || starts.Load() != 2 {
+		t.Fatalf("read recovery %v (%d)", err, starts.Load())
+	}
+}
+
+func TestRolloutCacheResumesIncompleteLineAndResetsOnRotation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "rollout")
+	var tail rolloutTail
+	line := func(name string) string {
+		return fmt.Sprintf("{\"type\":\"turn_context\",\"payload\":{\"model\":%q}}\n", name)
+	}
+	check := func(want string) {
+		t.Helper()
+		if model, _ := tail.read(path); model != want {
+			t.Fatalf("got %q want %q", model, want)
+		}
+	}
+	first := line("before")
+	second := line("after")
+	if err := os.WriteFile(path, []byte(first+second[:15]), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("before")
+	check("before")
+	if tail.resume != int64(len(first)) {
+		t.Fatalf("resume offset %d", tail.resume)
+	}
+	file, err := os.OpenFile(path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = file.WriteString(second[15:]); err != nil {
+		t.Fatal(err)
+	}
+	if err = file.Close(); err != nil {
+		t.Fatal(err)
+	}
+	check("after")
+	if err = os.WriteFile(path, []byte(line("tiny")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("tiny")
+	if err = os.Rename(path, path+".old"); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(path, []byte(line("fresh-log")), 0600); err != nil {
+		t.Fatal(err)
+	}
+	check("fresh-log")
+}
+
+func TestApprovalRoundTripPreservesOriginalRPCID(t *testing.T) {
+	p := NewProcessWithCommand(helperCommand(t, false))
+	t.Cleanup(func() { _ = p.Close() })
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	if _, err := p.Request(ctx, "test/approvals", nil); err != nil {
+		t.Fatal(err)
+	}
+	a, b := p.ApprovalID("A", "turn"), p.ApprovalID("B", "turn")
+	if a == "" || b == "" || a == b {
+		t.Fatal("ambiguous approvals")
+	}
+	if p.Respond(ctx, "A", "turn", b, true) == nil {
+		t.Fatal("crossed approvals")
+	}
+	if err := p.Respond(ctx, "B", "turn", b, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Respond(ctx, "A", "turn", a, true); err != nil {
+		t.Fatal(err)
+	}
+	if p.Respond(ctx, "A", "turn", a, true) == nil {
+		t.Fatal("replayed approval")
+	}
+	result, err := p.Request(ctx, "test/replies", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(stringSlice(result["replies"]), ","); got != "string:17:decline,float64:17:accept" {
+		t.Fatalf("RPC replies %s", got)
+	}
 }

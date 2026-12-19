@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <memory>
+#include <mutex>
 #include <new>
 #include <string>
 #include <unistd.h>
@@ -52,8 +53,7 @@ std::atomic<ProductWebMicrophoneError> g_microphone_last_error{
 std::atomic<StorageCompatibilityState> g_storage_state{
     StorageCompatibilityState::missing};
 std::atomic<uint32_t> g_storage_size_bytes{0};
-std::atomic<CodexAction> g_pending_codex_action{CodexAction::none};
-std::atomic<uint32_t> g_action_sequence{0};
+
 std::atomic<std::size_t> g_active_tls_sessions{0};
 std::atomic<uint64_t> g_tls_cleanup_until_us{0};
 std::array<int, 3> g_tls_session_fds{-1, -1, -1};
@@ -65,6 +65,7 @@ ProductG0ChordApplyHandler g_g0_chord_apply_handler = nullptr;
 PetStore* g_pet_store = nullptr;
 ProfileCatalogStore* g_profile_catalog = nullptr;
 PinRotationState g_pin_rotation;
+std::mutex g_pin_mutex;
 
 esp_err_t tls_session_opened(httpd_handle_t, int sockfd) {
   for (int& slot : g_tls_session_fds) {
@@ -111,10 +112,7 @@ std::unique_ptr<Profile> allocate_profile() {
   return std::unique_ptr<Profile>(new (std::nothrow) Profile());
 }
 
-PinAuthorization authorize_request(
-    httpd_req_t* request,
-    bool companion_action = false
-) {
+PinAuthorization authorize_request(httpd_req_t* request) {
   const size_t length =
       httpd_req_get_hdr_value_len(request, kProductPairingHeader.data());
   if (length != kProductWebPinLength) return PinAuthorization::denied;
@@ -124,9 +122,8 @@ PinAuthorization authorize_request(
           supplied.size()) != ESP_OK) {
     return PinAuthorization::denied;
   }
-  return g_pin_rotation.authorize(
-      supplied.data(), companion_action,
-      static_cast<uint64_t>(esp_timer_get_time()) / 1000);
+  std::lock_guard guard(g_pin_mutex);
+  return g_pin_rotation.authorize(supplied.data());
 }
 
 bool authorized(httpd_req_t* request) {
@@ -412,6 +409,7 @@ void generate_pairing_code() {
 }
 
 void load_pairing_code() {
+  std::lock_guard guard(g_pin_mutex);
   nvs_handle_t handle;
   const esp_err_t open_result =
       nvs_open(kProductNvsNamespace, NVS_READWRITE, &handle);
@@ -449,6 +447,7 @@ void load_pairing_code() {
 }
 
 esp_err_t persist_pairing_code(std::string_view pin) {
+  std::lock_guard guard(g_pin_mutex);
   if (!product_web_pin_is_valid(pin)) return ESP_ERR_INVALID_ARG;
   nvs_handle_t handle;
   esp_err_t result =
@@ -456,6 +455,10 @@ esp_err_t persist_pairing_code(std::string_view pin) {
   if (result != ESP_OK) return result;
   const std::string pin_copy(pin);
   const std::string old_pin(g_pairing_code.data());
+  if (old_pin == pin) {
+    nvs_close(handle);
+    return ESP_ERR_INVALID_ARG;
+  }
   const uint32_t next_revision = g_pin_rotation.revision() + 1;
   result = nvs_set_str(handle, kWebPinNvsKey, pin_copy.c_str());
   if (result == ESP_OK) {
@@ -464,11 +467,8 @@ esp_err_t persist_pairing_code(std::string_view pin) {
   if (result == ESP_OK) result = nvs_commit(handle);
   nvs_close(handle);
   if (result == ESP_OK) {
-    if (!g_pin_rotation.rotate(
-            old_pin, pin,
-            static_cast<uint64_t>(esp_timer_get_time()) / 1000)) {
-      return ESP_ERR_INVALID_STATE;
-    }
+    // A PIN change revokes every previously paired client immediately.
+    g_pin_rotation.set_current(pin, next_revision);
     set_pairing_code(pin);
   }
   return result;
@@ -477,6 +477,7 @@ esp_err_t persist_pairing_code(std::string_view pin) {
 esp_err_t root_handler(httpd_req_t* request) {
   httpd_resp_set_type(request, "text/html; charset=utf-8");
   httpd_resp_set_hdr(request, "Cache-Control", "no-store");
+  httpd_resp_set_hdr(request, "Content-Encoding", "gzip");
   return httpd_resp_send(request, kProductWebHtml, kProductWebHtmlSize);
 }
 
@@ -529,6 +530,11 @@ esp_err_t get_profile_handler(httpd_req_t* request) {
     ProfileLock lock;
     if (!lock.locked()) return ESP_ERR_TIMEOUT;
     const std::string id = requested_or_active_profile_id(request);
+    if (httpd_req_get_url_query_len(request) && !id.empty()) {
+      std::array<char, 9> explicit_id{};
+      if (!request_profile_id(request, &explicit_id)) return json_response(
+          request, "{\"error\":\"invalid_profile_id\"}", "400 Bad Request");
+    }
     if (g_profile_catalog == nullptr ||
         id == g_profile_catalog->active_id()) {
       if (encode_profile(g_profile, json) != ProfileCodecResult::ok) {
@@ -543,6 +549,10 @@ esp_err_t get_profile_handler(httpd_req_t* request) {
         return profile_memory_unavailable(request);
       }
     }
+    if (catalog_result == ProfileCatalogResult::ok && !json.empty() &&
+        g_profile_catalog != nullptr) {
+      json.insert(1, "\"profile_id\":\"" + id + "\",");
+    }
   }
   return catalog_result == ProfileCatalogResult::ok
              ? json_response(request, json.c_str())
@@ -553,12 +563,15 @@ esp_err_t put_profile_handler(httpd_req_t* request) {
   if (!authorized(request)) return reject_pairing(request);
   if (!normal_configuration_available(request)) return ESP_OK;
   if (!compatible_storage_available(request)) return ESP_OK;
+  std::array<char, 9> target{};
+  if (g_profile_catalog && !request_profile_id(request, &target))
+    return json_response(request, "{\"error\":\"invalid_profile_id\"}", "400 Bad Request");
   const std::string body = read_body(request);
   ProfileFrameLock memory(pdMS_TO_TICKS(1000));
   if (!memory.locked()) return profile_memory_unavailable(request);
   auto candidate = allocate_profile();
   if (candidate == nullptr) return profile_memory_unavailable(request);
-  if (decode_profile(body, *candidate) != ProfileCodecResult::ok) {
+  if (decode_profile(body, *candidate, target.data()) != ProfileCodecResult::ok) {
     return json_response(request, "{\"error\":\"invalid_profile\"}",
                          "400 Bad Request");
   }
@@ -568,7 +581,7 @@ esp_err_t put_profile_handler(httpd_req_t* request) {
     ProfileLock lock;
     if (!lock.locked()) return ESP_ERR_TIMEOUT;
     if (g_profile_catalog != nullptr) {
-      const std::string id = requested_or_active_profile_id(request);
+      const std::string id(target.data());
       catalog_result = g_profile_catalog->publish(
           id, *candidate, candidate->revision);
       if (catalog_result == ProfileCatalogResult::ok) {
@@ -923,40 +936,44 @@ void note_companion_activity() {
 esp_err_t companion_status_handler(httpd_req_t* request) {
   if (!authorized(request)) return reject_pairing(request);
   note_companion_activity();
+  if (request->content_len > 4096)
+    return json_response(request, "{\"error\":\"invalid_snapshot\"}", "413 Payload Too Large");
   const std::string body = read_body(request);
   if (body.empty() || g_snapshot_handler == nullptr) {
     return json_response(request, "{\"error\":\"invalid_snapshot\"}",
                          "400 Bad Request");
   }
-  g_snapshot_handler(body);
-  return json_response(request, "{\"accepted\":true}");
+  uint64_t accepted = 0;
+  const auto result = g_snapshot_handler(body, &accepted);
+  if (result == CompanionMessageResult::resync_required)
+    return json_response(request, "{\"accepted\":false,\"needs_snapshot\":true}", "409 Conflict");
+  if (result != CompanionMessageResult::snapshot)
+    return json_response(request, "{\"error\":\"invalid_snapshot\"}", "400 Bad Request");
+  char reply[96];
+  std::snprintf(reply, sizeof(reply), "{\"accepted\":true,\"accepted_sequence\":%llu}",
+                static_cast<unsigned long long>(accepted));
+  return json_response(request, reply);
 }
 
 esp_err_t companion_action_handler(httpd_req_t* request) {
-  const PinAuthorization authorization =
-      authorize_request(request, true);
-  if (authorization == PinAuthorization::denied) {
-    return reject_pairing(request);
-  }
+  if (!authorized(request)) return reject_pairing(request);
   note_companion_activity();
-  const bool needs_snapshot =
-      product_web_companion_needs_snapshot(g_companion.load());
-  const CodexAction action =
-      g_pending_codex_action.exchange(CodexAction::none);
-  const uint32_t sequence = g_action_sequence.load();
-  const std::string_view name = codex_action_name(action);
+  const uint64_t now = esp_timer_get_time() / 1000;
+  const auto pending = companion_poll(now);
+  std::string version;
+  const bool compatible = read_header(request, "X-Companion-Protocol", &version)
+      && version == "2";
+  const auto action = compatible ? pending.action : CodexAction::none;
   cJSON* root = cJSON_CreateObject();
-  cJSON_AddNumberToObject(root, "sequence", sequence);
-  cJSON_AddStringToObject(root, "action", std::string(name).c_str());
-  cJSON_AddBoolToObject(root, "needs_snapshot", needs_snapshot);
-  if (authorization == PinAuthorization::previous_companion_action) {
-    const auto next = g_pin_rotation.next_pairing();
-    if (next.has_value()) {
-      cJSON_AddStringToObject(root, "next_pairing",
-                              std::string(*next).c_str());
-      cJSON_AddNumberToObject(root, "pin_revision",
-                              g_pin_rotation.revision());
-    }
+  if (!root) return ESP_ERR_NO_MEM;
+  cJSON_AddNumberToObject(root, "sequence", pending.id);
+  cJSON_AddStringToObject(root, "action", codex_action_name(action).data());
+  cJSON_AddBoolToObject(root, "needs_snapshot",
+      pending.refresh || product_web_companion_needs_snapshot(g_companion.load()));
+  if (action != CodexAction::none) {
+    cJSON_AddStringToObject(root, "instance_id", pending.instance.c_str());
+    cJSON_AddNumberToObject(root, "target_sequence", pending.target);
+    cJSON_AddNumberToObject(root, "remaining_ms", pending.expires - now);
   }
   char* json = cJSON_PrintUnformatted(root);
   const esp_err_t result =
@@ -1229,7 +1246,8 @@ bool product_web_tls_resource_window_active() {
       g_tls_cleanup_until_us.load(std::memory_order_acquire));
 }
 
-const char* product_web_pairing_code() {
+std::string product_web_pairing_code() {
+  std::lock_guard guard(g_pin_mutex);
   return g_pairing_code.data();
 }
 
@@ -1387,9 +1405,5 @@ bool product_web_profile_name(char* output, std::size_t output_size) {
   return true;
 }
 
-void product_web_queue_codex_action(CodexAction action) {
-  if (action == CodexAction::none) return;
-  g_pending_codex_action.store(action);
-  g_action_sequence.fetch_add(1);
-}
+
 #endif

@@ -13,11 +13,11 @@ LAYOUT = ROOT / "firmware/partitions_product.csv"
 
 def test_dual_firmware_artifacts_are_public() -> None:
     assert {
-        "Cardputer-Codex-Companion-1.3.5-factory.bin",
-        "Cardputer-Codex-Companion-1.3.5-app.bin",
-        "Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin",
-        "Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin",
-        "CardputerCompanion-1.3.5-web-installer.zip",
+        "Cardputer-Codex-Companion-1.5.0-factory.bin",
+        "Cardputer-Codex-Companion-1.5.0-app.bin",
+        "Cardputer-Codex-Companion-1.5.0l-launcher-fresh.bin",
+        "Cardputer-Codex-Companion-1.5.0l-launcher-upgrade.bin",
+        "CardputerCompanion-1.5.0-web-installer.zip",
     } <= ALLOWED
 
 
@@ -100,12 +100,12 @@ def test_public_readme_is_english_first_and_bilingual():
     assert chinese.splitlines()[0] == "[English](README.md)"
     for document in (readme, chinese):
         assert "1.2.3" not in document
-        assert "1.3.5" in document
-        assert "1.3.7l" in document
+        assert "1.5.0" in document
+        assert "1.5.0l" in document
         assert "2.8.0" in document
-        assert "Cardputer-Codex-Companion-1.3.5-factory.bin" in document
-        assert "Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin" in document
-        assert "Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin" in document
+        assert "Cardputer-Codex-Companion-1.5.0-factory.bin" in document
+        assert "Cardputer-Codex-Companion-1.5.0l-launcher-fresh.bin" in document
+        assert "Cardputer-Codex-Companion-1.5.0l-launcher-upgrade.bin" in document
     assert (
         "Created and maintained by **Lynx** "
         "([hi@iam.lc](mailto:hi@iam.lc))."

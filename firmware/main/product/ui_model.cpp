@@ -1,4 +1,5 @@
 #include "product/ui_model.hpp"
+#include "product/utf8_clip.hpp"
 #include "product/storage_partition_label.hpp"
 
 #include <algorithm>
@@ -7,7 +8,7 @@
 
 namespace {
 std::string clipped(std::string_view value, std::size_t maximum) {
-  return std::string(value.substr(0, std::min(value.size(), maximum)));
+  return utf8_clip(value, maximum);
 }
 
 std::string_view compact_state(ServiceState state) {
@@ -421,6 +422,7 @@ UiPageContent UiModel::page_content() const {
       break;
     case UiPage::codex_status:
       add_line(content, "SESSION:" + session_title_);
+      if (!action_status_.empty()) add_line(content, "ACTION:" + action_status_);
       if (!codex_model_.empty()) {
         add_line(content, "MODEL:" + codex_model_);
       }

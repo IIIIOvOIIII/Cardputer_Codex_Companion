@@ -163,7 +163,7 @@ int main() {
   model.navigate(UiNavAction::next_page);
   const UiPageContent device = model.page_content();
   assert(device.count == 7);
-  assert(device.lines[0] == "VERSION:1.3.5");
+  assert(device.lines[0] == "VERSION:1.5.0");
   assert(device.lines[1] == "PIN:12345678");
   assert(device.lines[2] == "STORAGE:READY");
   assert(device.lines[3] == "BLE:OK");
@@ -174,7 +174,7 @@ int main() {
   for (uint8_t index = 0; index < device.count; ++index) {
     joined.append(device.lines[index]).push_back('\n');
   }
-  assert(joined.find("VERSION:1.3.5") != std::string::npos);
+  assert(joined.find("VERSION:1.5.0") != std::string::npos);
   assert(joined.find("PIN:12345678") != std::string::npos);
   assert(joined.find("STORAGE:READY") != std::string::npos);
   assert(joined.find("********") == std::string::npos);

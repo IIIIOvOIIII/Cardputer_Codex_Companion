@@ -32,7 +32,7 @@ def make_app(
     executable.write_text(
         "#!/bin/sh\n"
         'if [ "${1:-}" = "--version" ]; then\n'
-        '  echo "cardputer-companion 1.3.5"\n'
+        '  echo "cardputer-companion 1.5.0"\n'
         "fi\n"
     )
     executable.chmod(0o755)
@@ -40,8 +40,8 @@ def make_app(
         plistlib.dumps(
             {
                 "CFBundleIdentifier": "com.lynx.cardputer-companion",
-                "CFBundleVersion": "1.3.5",
-                "CFBundleShortVersionString": "1.3.5",
+                "CFBundleVersion": "1.5.0",
+                "CFBundleShortVersionString": "1.5.0",
                 "CFBundleExecutable": "cardputer-companion",
             }
         )
@@ -60,8 +60,8 @@ def make_app(
                 "CFBundleIdentifier": (
                     "com.lynx.cardputer-codex-microphone.driver"
                 ),
-                "CFBundleVersion": "1.3.5",
-                "CFBundleShortVersionString": "1.3.5",
+                "CFBundleVersion": "1.5.0",
+                "CFBundleShortVersionString": "1.5.0",
                 "CFBundleExecutable": "CardputerCodexMicrophone",
             }
         )
@@ -834,61 +834,56 @@ def test_fresh_install_failure_removes_new_audio_components(
     assert not paths.bridge_daemon.exists()
 
 
-def test_lan_status_uses_protected_profiles_url_and_keeps_pin_off_argv(tmp_path):
+def test_lan_status_pins_device_and_keeps_pin_off_argv(monkeypatch):
     module = load_installer()
-    arguments_file = tmp_path / "arguments"
-    config_file = tmp_path / "curl-config"
-    fake_curl = tmp_path / "curl"
-    fake_curl.write_text(
-        "#!/bin/sh\n"
-        f'printf "%s\\n" "$@" > "{arguments_file}"\n'
-        f'cat > "{config_file}"\n'
-        'printf "200"\n'
-    )
-    fake_curl.chmod(0o755)
+    config = {"device": "https://192.168.1.192", "pairing": PIN, "certificate_sha256": "a" * 64}
 
-    line, healthy = module.authenticated_lan_status(
-        {
-            "device": "https://192.168.1.192",
-            "pairing": PIN,
-            "pin_revision": 0,
-        },
-        curl_path=fake_curl,
-    )
+    def run(argv, **options):
+        assert argv == ["agent", "check-device"]
+        assert json.loads(options["input"]) == config
+        return subprocess.CompletedProcess(argv, 0, "a" * 64, "")
 
-    assert line == "LAN AUTHENTICATED"
-    assert healthy
-    arguments = arguments_file.read_text()
-    assert arguments.splitlines() == ["--config", "-"]
-    assert PIN not in arguments
-    curl_config = config_file.read_text()
-    assert 'url = "https://192.168.1.192/api/v1/profiles"' in curl_config
-    assert "/api/v1/status" not in curl_config
-    assert PIN not in line
+    monkeypatch.setattr(module.subprocess, "run", run)
+    line, healthy = module.authenticated_lan_status(config, executable=Path("agent"))
+    assert healthy and line == "LAN AUTHENTICATED" and PIN not in line
 
 
-def test_lan_status_reports_401_without_exposing_pin(tmp_path):
+@pytest.mark.parametrize("code,stderr,expected", [
+    (1, "Device HTTP-401", "LAN HTTP-401"),
+    (77, "invalid device", "LAN CERTIFICATE MISMATCH"),
+    (0, "", "LAN INVALID CERTIFICATE"),
+])
+def test_lan_status_failure_does_not_expose_pin(monkeypatch, code, stderr, expected):
     module = load_installer()
-    arguments_file = tmp_path / "arguments"
-    fake_curl = tmp_path / "curl"
-    fake_curl.write_text(
-        "#!/bin/sh\n"
-        f'printf "%s\\n" "$@" > "{arguments_file}"\n'
-        "cat >/dev/null\n"
-        'printf "401"\n'
-    )
-    fake_curl.chmod(0o755)
+    config = {"device": "https://192.168.1.192", "pairing": PIN, "certificate_sha256": "a" * 64}
 
-    line, healthy = module.authenticated_lan_status(
-        {
-            "device": "https://192.168.1.192",
-            "pairing": PIN,
-            "pin_revision": 0,
-        },
-        curl_path=fake_curl,
-    )
+    def run(argv, **kwargs):
+        assert PIN not in str(argv)
+        return subprocess.CompletedProcess(argv, code, "b" * 64, stderr)
 
-    assert line == "LAN HTTP-401"
-    assert not healthy
-    assert PIN not in arguments_file.read_text()
-    assert PIN not in line
+    monkeypatch.setattr(module.subprocess, "run", run)
+    line, healthy = module.authenticated_lan_status(config, executable=Path("agent"))
+    assert not healthy and expected in line and PIN not in line
+
+
+def test_pairing_is_explicit_and_persisted(tmp_path, monkeypatch):
+    module = load_installer()
+    monkeypatch.setenv("CARDPUTER_MAC_INSTALL_TEST_ROOT", str(tmp_path))
+    paths = module.InstallerPaths.current()
+    config = module.validate_config({"device": "https://192.168.1.192", "pairing": PIN})
+    modes = []
+
+    def run(argv, **options):
+        modes.append(argv[1])
+        return subprocess.CompletedProcess(argv, 0, "b" * 64, "")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    paired = module.pair_for_install(paths, config, re_pair=False)
+    module.write_config(paired, paths.config)
+    assert module.read_config(paths.config, require_private=True)["certificate_sha256"] == "b" * 64
+    assert module.pair_for_install(paths, config, re_pair=False) == paired
+    module.write_config(config, paths.config)
+    with pytest.raises(module.InstallerError, match="explicit pairing"):
+        module.pair_for_install(paths, config, re_pair=False)
+    assert module.pair_for_install(paths, config, re_pair=True) == paired
+    assert modes == ["pair-device", "check-device", "pair-device"]

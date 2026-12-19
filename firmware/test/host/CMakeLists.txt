@@ -191,7 +191,7 @@ add_executable(test_product_types_launcher test_product_types_launcher.cpp)
 target_include_directories(test_product_types_launcher PRIVATE ../../main)
 target_compile_definitions(
   test_product_types_launcher
-  PRIVATE CARDPUTER_PRODUCT_VERSION="1.3.7l"
+  PRIVATE CARDPUTER_PRODUCT_VERSION="1.5.0l"
 )
 add_test(NAME product_types_launcher COMMAND test_product_types_launcher)
 
@@ -298,8 +298,9 @@ add_test(NAME device_identity COMMAND test_device_identity)
 add_executable(test_companion_protocol
   test_companion_protocol.cpp
   ../../main/product/companion_protocol.cpp
+  ../../../.tools/esp-idf/components/json/cJSON/cJSON.c
 )
-target_include_directories(test_companion_protocol PRIVATE ../../main)
+target_include_directories(test_companion_protocol PRIVATE ../../main ../../../.tools/esp-idf/components/json/cJSON)
 add_test(NAME companion_protocol COMMAND test_companion_protocol)
 
 add_executable(test_product_controller

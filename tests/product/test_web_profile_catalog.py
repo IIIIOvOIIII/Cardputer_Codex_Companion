@@ -30,13 +30,16 @@ def test_profile_id_is_encoded_with_url_search_params():
 
 
 def test_delete_is_disabled_for_safe_and_active_profile():
-    assert 'selectedProfileID==="SAFE"' in JS
-    assert "selectedProfileID===activeProfileID" in JS
+    assert 'selectedProfileID === "SAFE"' in JS
+    assert "selectedProfileID === activeProfileID" in JS
 
 
 def test_selected_profile_is_the_only_publish_target():
-    assert "profilePath(selectedProfileID)" in JS
-    assert 'api("/api/v1/profile",{method:"PUT"' not in JS
+    publish = JS.split("async function publishProfile", 1)[1].split("async function createProfile", 1)[0]
+    assert "const id = selectedProfileID" in publish
+    assert "profile.profile_id !== id" in publish
+    assert "api(profilePath(id)" in publish
+    assert 'method: "PUT"' in publish
 
 
 def test_profile_results_use_in_page_dialog():

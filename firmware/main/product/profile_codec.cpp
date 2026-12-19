@@ -315,7 +315,8 @@ ProfileCodecResult encode_profile(const Profile& profile,
   return ProfileCodecResult::ok;
 }
 
-ProfileCodecResult decode_profile(std::string_view json, Profile& output) {
+ProfileCodecResult decode_profile(std::string_view json, Profile& output,
+                                  std::string_view expected_id) {
   if (json.empty() || json.size() > kProfileJsonMaximumBytes) {
     return json.size() > kProfileJsonMaximumBytes
                ? ProfileCodecResult::too_large
@@ -323,6 +324,11 @@ ProfileCodecResult decode_profile(std::string_view json, Profile& output) {
   }
   cJSON* root = cJSON_ParseWithLength(json.data(), json.size());
   if (root == nullptr) return ProfileCodecResult::malformed;
+  const auto* id = cJSON_GetObjectItemCaseSensitive(root, "profile_id");
+  if (!expected_id.empty() && (!cJSON_IsString(id) || expected_id != id->valuestring)) {
+    cJSON_Delete(root);
+    return ProfileCodecResult::invalid;
+  }
   const cJSON* name = cJSON_GetObjectItemCaseSensitive(root, "name");
   const cJSON* revision = cJSON_GetObjectItemCaseSensitive(root, "revision");
   const cJSON* bindings = cJSON_GetObjectItemCaseSensitive(root, "bindings");

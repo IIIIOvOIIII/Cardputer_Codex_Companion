@@ -1,0 +1,14 @@
+{
+  "snapshot": {
+    "type": "snapshot", "instance_id": "process-1", "sequence": 7,
+    "session_id": "thread-A", "turn_id": "turn-A", "request_id": "handle-A",
+    "state": "active", "title": "测试 \"A\"", "cwd": "C:\\work",
+    "approvals": 1, "inputs": 0, "pet_id": "", "pet_digest": "", "pet_state": "waiting"
+  },
+  "receipt": {"accepted": true, "accepted_sequence": 7},
+  "action": {
+    "sequence": 41, "action": "approve", "needs_snapshot": false,
+    "instance_id": "process-1", "target_sequence": 7, "remaining_ms": 6000
+  },
+  "next_snapshot_fields": {"sequence": 8, "action_ack": 41, "action_ok": true}
+}

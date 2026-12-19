@@ -106,10 +106,11 @@ public final class AudioPipeline: @unchecked Sendable {
         case .outsideWindow:
             metricsStorage.rejectedFrames &+= 1
         }
-        guard let output = result.output else {
-            return
-        }
+        if let output = result.output { render(output) }
+        if let extra = result.catchUpOutput { render(extra) }
+    }
 
+    private func render(_ output: AudioJitterOutput) {
         let rate: AudioSampleRate
         let source: [Int16]
         switch output {
@@ -157,7 +158,7 @@ public final class AudioPipeline: @unchecked Sendable {
         let written = converted.withUnsafeBufferPointer {
             sink.write(samples: $0)
         }
-        metricsStorage.outputSamples &+= UInt64(converted.count)
+        metricsStorage.outputSamples &+= UInt64(max(0, written))
         if written != converted.count {
             metricsStorage.sinkShortWrites &+= 1
         }

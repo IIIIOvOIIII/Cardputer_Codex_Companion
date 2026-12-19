@@ -16,7 +16,7 @@ struct CardputerCompanionMain {
             )
             switch configuration.command {
             case .version:
-                print("cardputer-companion 1.3.5")
+                print("cardputer-companion 1.5.0")
             case .doctor:
                 doctor()
             case .doctorAudio:
@@ -31,6 +31,8 @@ struct CardputerCompanionMain {
                 try AudioDriverOperations.install()
             case .uninstallAudioDriver:
                 try AudioDriverOperations.uninstall()
+            case .verifyDevice:
+                print(try await LANBridge.verifyDevice(configuration))
             case .run:
                 try await run(configuration)
             case .audioProbe(let duration, let metricsURL):
@@ -39,6 +41,15 @@ struct CardputerCompanionMain {
                     metricsURL: metricsURL
                 )
             }
+        } catch ConfigurationError.pairingRequired {
+            FileHandle.standardError.write(Data("Device pairing required. Run ./install.sh install --re-pair.\n".utf8))
+            Foundation.exit(78)
+        } catch LANBridgeError.certificateMismatch {
+            FileHandle.standardError.write(Data("Device certificate mismatch. Verify the device before pairing again.\n".utf8))
+            Foundation.exit(77)
+        } catch LANBridgeError.rejected(let status) {
+            FileHandle.standardError.write(Data("Device HTTP-\(status)\n".utf8))
+            Foundation.exit(1)
         } catch ConfigurationError.invalidDuration {
             usage()
             Foundation.exit(64)
@@ -66,11 +77,15 @@ struct CardputerCompanionMain {
 
     private static func run(_ configuration: Configuration) async throws {
         guard let deviceURL = configuration.deviceURL,
-              let pairingCode = configuration.pairingCode else {
+              let pairingCode = configuration.pairingCode,
+              let certificateSHA256 = configuration.certificateSHA256 else {
             throw ConfigurationError.usage
         }
         let adapter = CodexAdapter()
-        try adapter.start()
+        // The RPC client retries its handshake on the first subsequent read.
+        do { try adapter.start() } catch {
+            FileHandle.standardError.write(Data("Codex unavailable, retrying on sync\n".utf8))
+        }
         let audioBridge = AudioBridgeCoordinator()
         let receiver = ProductGATTReceiver()
         let audioRecovery = AudioBridgeRecoveryPolicy()
@@ -99,14 +114,14 @@ struct CardputerCompanionMain {
         }
         let bridge = LANBridge(
             baseURL: deviceURL,
-            pairingCode: pairingCode
+            pairingCode: pairingCode,
+            certificateSHA256: certificateSHA256
         )
         let petSync = PetSyncCoordinator(
             reader: PetSelectionReader(),
             transcoder: PetTranscoder()
         )
-        var lastPostedSnapshot: CompanionSnapshot?
-        var wireSequence: UInt64 = 0
+        var delivery = CompanionDelivery()
         var synchronizedPet = PetSyncResult(
             petID: "",
             digest: "",
@@ -133,6 +148,7 @@ struct CardputerCompanionMain {
                 reportPetSync(synchronizedPet)
             }
             do {
+                let pollStart = clock.now
                 let action = try await bridge.pollAction()
                 if let migration = action.pairingMigration,
                    migration.pinRevision > pinRevision {
@@ -157,8 +173,15 @@ struct CardputerCompanionMain {
                     )
                     pinRevision = migration.pinRevision
                 }
-                if action.needsSnapshot {
-                    lastPostedSnapshot = nil
+                delivery.handle(action, elapsed: pollStart.duration(to: clock.now)) { kind, target in
+                    if let target {
+                        try adapter.performBound(
+                            kind, snapshot: target,
+                            deadline: pollStart.advanced(by: .milliseconds(action.remainingMS ?? 0))
+                        )
+                    } else {
+                        try adapter.perform(kind)
+                    }
                 }
                 if petSyncCadence.shouldAttempt(
                     at: now,
@@ -170,7 +193,6 @@ struct CardputerCompanionMain {
                     petAttemptedThisLoop = true
                     reportPetSync(synchronizedPet)
                 }
-                try adapter.perform(action.action)
                 let currentSnapshot = try adapter.snapshot().withPet(
                     id: synchronizedPet.petID,
                     digest: synchronizedPet.digest
@@ -178,8 +200,7 @@ struct CardputerCompanionMain {
                 try await postSnapshotIfChanged(
                     currentSnapshot,
                     bridge: bridge,
-                    lastPosted: &lastPostedSnapshot,
-                    wireSequence: &wireSequence
+                    delivery: &delivery
                 )
             } catch {
                 FileHandle.standardError.write(
@@ -216,17 +237,11 @@ struct CardputerCompanionMain {
     private static func postSnapshotIfChanged(
         _ current: CompanionSnapshot,
         bridge: LANBridge,
-        lastPosted: inout CompanionSnapshot?,
-        wireSequence: inout UInt64
+        delivery: inout CompanionDelivery
     ) async throws {
-        guard lastPosted == nil ||
-                !current.hasSameContent(as: lastPosted!) else {
-            return
-        }
-        wireSequence += 1
-        let snapshot = current.withSequence(wireSequence)
+        guard let snapshot = delivery.outgoing(current) else { return }
         try await bridge.post(snapshot)
-        lastPosted = snapshot
+        delivery.accepted(snapshot)
     }
 
     private static func doctor() {
@@ -255,6 +270,11 @@ struct CardputerCompanionMain {
         let durationSeconds: Int
         let capturedFrames: UInt64
         let receivedFrames: UInt64
+        let decodedFrames: UInt64
+        let rejectedFrames: UInt64
+        let outputSamples: UInt64
+        let sinkShortWrites: UInt64
+        let stalledWindows: Int
         let sourceOverruns: UInt64
         let transportDrops: UInt64
         let sequenceGaps: UInt64
@@ -269,6 +289,11 @@ struct CardputerCompanionMain {
             case durationSeconds = "duration_seconds"
             case capturedFrames = "captured_frames"
             case receivedFrames = "received_frames"
+            case decodedFrames = "decoded_frames"
+            case rejectedFrames = "rejected_frames"
+            case outputSamples = "output_samples"
+            case sinkShortWrites = "sink_short_writes"
+            case stalledWindows = "stalled_windows"
             case sourceOverruns = "source_overruns"
             case transportDrops = "transport_drops"
             case sequenceGaps = "sequence_gaps"
@@ -326,6 +351,9 @@ struct CardputerCompanionMain {
             startedAtNanoseconds: startedAt
         )
         var nextReportSecond = 5
+        var lastPipeline = baseline.pipeline
+        var stalledWindows = 0
+        var lastWindowSecond = 0
         while true {
             let remaining = deadline.remainingNanoseconds(
                 at: DispatchTime.now().uptimeNanoseconds
@@ -340,8 +368,16 @@ struct CardputerCompanionMain {
                 (DispatchTime.now().uptimeNanoseconds - startedAt)
                     / 1_000_000_000
             )
+            let value = receiver.audioMetrics
+            if elapsedSeconds > lastWindowSecond {
+                if value.pipeline.outputSamples == lastPipeline.outputSamples ||
+                    value.pipeline.decodedFrames == lastPipeline.decodedFrames {
+                    stalledWindows += 1
+                }
+                lastPipeline = value.pipeline
+                lastWindowSecond = elapsedSeconds
+            }
             if elapsedSeconds >= nextReportSecond {
-                let value = receiver.audioMetrics
                 print(
                     "audio metrics: received=" +
                     "\(value.receivedFrames - baseline.receivedFrames) " +
@@ -377,6 +413,11 @@ struct CardputerCompanionMain {
             durationSeconds: duration,
             capturedFrames: receivedFrames + sequenceGaps,
             receivedFrames: receivedFrames,
+            decodedFrames: metrics.pipeline.decodedFrames - baseline.pipeline.decodedFrames,
+            rejectedFrames: metrics.pipeline.rejectedFrames - baseline.pipeline.rejectedFrames,
+            outputSamples: metrics.pipeline.outputSamples - baseline.pipeline.outputSamples,
+            sinkShortWrites: metrics.pipeline.sinkShortWrites - baseline.pipeline.sinkShortWrites,
+            stalledWindows: stalledWindows,
             sourceOverruns: 0,
             transportDrops: 0,
             sequenceGaps: sequenceGaps,
@@ -413,7 +454,6 @@ struct CardputerCompanionMain {
                   sudo cardputer-companion install-audio-driver
                   sudo cardputer-companion uninstall-audio-driver
                   cardputer-companion audio-probe --duration 600 --metrics PATH
-                  cardputer-companion run --device https://CARDPUTER-IP --pairing 12345678
                   cardputer-companion run --config ~/Library/Application\\ Support/CardputerCodexCompanion/config.json
 
                 """.utf8

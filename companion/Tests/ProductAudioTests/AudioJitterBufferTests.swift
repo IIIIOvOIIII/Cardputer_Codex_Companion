@@ -96,3 +96,37 @@ func testJitterBufferFlushesOnStartDiscontinuityAndRateChange() throws {
     assert(jitter.pendingFrameCount == 1)
     assert(jitter.targetDepthMilliseconds == 224)
 }
+
+func testLongSparseLossAndConfirmedWindowJump() throws {
+    var jitter = AudioJitterBuffer()
+    var gaps = 0
+    var frames = 0
+    for n in 0..<10_000 where n == 0 || n % 200 != 0 {
+        let value = jitter.push(try makeAudioFrame(
+            sequence: UInt16(n), flags: n == 0 ? [.start] : []
+        ))
+        precondition(value.disposition == .accepted && value.didReset == (n == 0))
+        for output in [value.output, value.catchUpOutput] {
+            switch output {
+            case .frame: frames += 1
+            case .silence: gaps += 1
+            case nil: break
+            }
+        }
+        precondition(jitter.pendingFrameCount <= jitter.targetDepthFrames)
+    }
+    precondition(gaps == 49 && frames == 9_944)
+    let isolated = jitter.push(try makeAudioFrame(sequence: 12_000))
+    precondition(isolated.disposition == .outsideWindow && !isolated.didReset)
+    let valid = jitter.push(try makeAudioFrame(sequence: 10_000))
+    precondition(valid.disposition == .accepted && !valid.didReset)
+    _ = jitter.push(try makeAudioFrame(sequence: 12_000))
+    let jumped = jitter.push(try makeAudioFrame(sequence: 12_001))
+    precondition(jumped.didReset && jitter.pendingFrameCount == 1)
+    for sequence: UInt16 in 12_002...12_008 {
+        let output = jitter.push(try makeAudioFrame(sequence: sequence))
+        if sequence == 12_008 {
+            precondition(output.output != nil)
+        }
+    }
+}

@@ -8,10 +8,10 @@ idf_python="$(
     -path '*/bin/python' -print | sort | tail -n 1
 )"
 factory_output="${repo_root}/dist/cardputer_codex_companion-full.bin"
-factory_versioned="${repo_root}/dist/Cardputer-Codex-Companion-1.3.5-factory.bin"
+factory_versioned="${repo_root}/dist/$(python3 "${repo_root}/tools/product/release_value.py" artifacts.firmware_factory)"
 factory_app="${repo_root}/dist/cardputer_codex_companion.bin"
-factory_app_versioned="${repo_root}/dist/Cardputer-Codex-Companion-1.3.5-app.bin"
-launcher_version="1.3.7l"
+factory_app_versioned="${repo_root}/dist/$(python3 "${repo_root}/tools/product/release_value.py" artifacts.firmware_app_versioned)"
+launcher_version="$(python3 "${repo_root}/tools/product/release_value.py" firmware.launcher_version)"
 if [[ $# -gt 1 || ( $# -eq 1 && $1 != --launcher-only ) ]]; then
   echo "usage: $0 [--launcher-only]" >&2
   exit 2
@@ -22,6 +22,7 @@ test -x "${idf_python}"
   cd "${repo_root}/firmware"
   ../scripts/phase0/idf.sh \
     -B build-launcher \
+    -D CARDPUTER_ENABLE_HIL=OFF \
     -D CARDPUTER_LAUNCHER_BUILD=ON \
     -D SDKCONFIG="${repo_root}/firmware/build-launcher/sdkconfig" \
     -D SDKCONFIG_DEFAULTS="sdkconfig.defaults;sdkconfig.launcher.defaults" \

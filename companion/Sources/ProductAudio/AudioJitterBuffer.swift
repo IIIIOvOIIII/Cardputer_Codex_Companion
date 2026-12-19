@@ -16,6 +16,7 @@ public struct AudioJitterPushResult: Equatable, Sendable {
     public let disposition: AudioJitterDisposition
     public let output: AudioJitterOutput?
     public let didReset: Bool
+    public fileprivate(set) var catchUpOutput: AudioJitterOutput?
 }
 
 public struct AudioJitterBuffer: Sendable {
@@ -31,6 +32,7 @@ public struct AudioJitterBuffer: Sendable {
     private var activeRate: AudioSampleRate?
     private var bufferedCount = 0
     private var primed = false
+    private var outsideCandidate: UInt16?
 
     public init(targetDepthFrames: Int = 8, capacity: Int = 32) {
         let boundedDepth = min(10, max(6, targetDepthFrames))
@@ -64,7 +66,14 @@ public struct AudioJitterBuffer: Sendable {
             .start, .discontinuity
         ]).isEmpty
         let rateChanged = activeRate != nil && activeRate != frame.sampleRate
-        let didReset = explicitReset || rateChanged
+        // An isolated future packet must not flush good audio. Two consecutive
+        // packets outside the window establish a new stream position.
+        let jumped = expectedSequence.map {
+            Int(Int16(bitPattern: frame.sequence &- $0)) >= capacity
+        } ?? false
+        let confirmedJump = jumped && outsideCandidate == (frame.sequence &- 1)
+        outsideCandidate = nil
+        let didReset = explicitReset || rateChanged || confirmedJump
         if didReset {
             clearSlots()
             expectedSequence = frame.sequence
@@ -91,6 +100,7 @@ public struct AudioJitterBuffer: Sendable {
             )
         }
         guard distance < capacity else {
+            outsideCandidate = frame.sequence
             return AudioJitterPushResult(
                 disposition: .outsideWindow,
                 output: nil,
@@ -107,16 +117,21 @@ public struct AudioJitterBuffer: Sendable {
                 didReset: didReset
             )
         }
+        let catchUp = primed && bufferedCount >= targetDepthFrames
         slots[index] = Slot(sequence: frame.sequence, frame: frame)
         bufferedCount += 1
         if !primed && bufferedCount >= targetDepthFrames {
             primed = true
         }
 
+        // Inserting silence advances time without consuming a queued packet.
+        // Drain at most one extra slot on the next push to bound latency.
+        let output = primed ? emitExpected() : nil
         return AudioJitterPushResult(
             disposition: .accepted,
-            output: primed ? emitExpected() : nil,
-            didReset: didReset
+            output: output,
+            didReset: didReset,
+            catchUpOutput: catchUp ? emitExpected() : nil
         )
     }
 
@@ -140,5 +155,6 @@ public struct AudioJitterBuffer: Sendable {
             slots[index] = nil
         }
         bufferedCount = 0
+        outsideCandidate = nil
     }
 }

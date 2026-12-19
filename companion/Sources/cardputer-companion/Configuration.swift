@@ -5,16 +5,19 @@ enum ConfigurationError: Error {
     case usage
     case invalidDeviceURL
     case invalidPairingCode
+    case pairingRequired
     case invalidDuration
 }
 
 struct CompanionConfigFile: Decodable {
+    let certificateSHA256: String?
     let device: String
     let pairing: String
     let pinRevision: UInt32?
 
     enum CodingKeys: String, CodingKey {
         case device, pairing
+        case certificateSHA256 = "certificate_sha256"
         case pinRevision = "pin_revision"
     }
 }
@@ -28,6 +31,7 @@ struct Configuration {
         case installAudioDriver
         case uninstallAudioDriver
         case run
+        case verifyDevice
         case audioProbe(duration: Int, metricsURL: URL)
     }
 
@@ -36,6 +40,7 @@ struct Configuration {
     let pairingCode: String?
     let configURL: URL?
     let pinRevision: UInt32
+    var certificateSHA256: String?
 
     static func parse(_ arguments: [String]) throws -> Configuration {
         let productCommand: CompanionCommand
@@ -117,71 +122,56 @@ struct Configuration {
                 pinRevision: 0
             )
         }
-        guard productCommand == .run else {
+        let configURL: URL?
+        let data: Data
+        if productCommand == .run, arguments.count == 3, arguments[1] == "--config" {
+            let file = URL(fileURLWithPath: arguments[2])
+            configURL = file
+            data = try Data(contentsOf: file)
+        } else if productCommand == .pairDevice || productCommand == .checkDevice {
+            configURL = nil
+            data = FileHandle.standardInput.readDataToEndOfFile()
+        } else {
             throw ConfigurationError.usage
         }
-        var deviceValue: String?
-        var pairing: String?
-        var configFile: URL?
-        var pinRevision: UInt32 = 0
-        var index = 1
-        while index < arguments.count {
-            guard index + 1 < arguments.count else {
-                throw ConfigurationError.usage
-            }
-            switch arguments[index] {
-            case "--device":
-                deviceValue = arguments[index + 1]
-            case "--pairing":
-                pairing = arguments[index + 1]
-            case "--config":
-                configFile = URL(fileURLWithPath: arguments[index + 1])
-            default:
-                throw ConfigurationError.usage
-            }
-            index += 2
-        }
-        if let configFile {
-            guard deviceValue == nil, pairing == nil else {
-                throw ConfigurationError.usage
-            }
-            let data = try Data(contentsOf: configFile)
-            let config = try JSONDecoder().decode(
-                CompanionConfigFile.self,
-                from: data
-            )
-            deviceValue = config.device
-            pairing = config.pairing
-            pinRevision = config.pinRevision ?? 0
-        }
-        let device = deviceValue.flatMap(URL.init(string:))
-        guard let device, isLANDeviceURL(device) else {
+        let config = try JSONDecoder().decode(CompanionConfigFile.self, from: data)
+        guard let device = URL(string: config.device), isLANDeviceURL(device) else {
             throw ConfigurationError.invalidDeviceURL
         }
-        guard let pairing,
-              PairingConfigWriter.validPairing(pairing) else {
+        guard PairingConfigWriter.validPairing(config.pairing) else {
             throw ConfigurationError.invalidPairingCode
         }
+        let fingerprint = config.certificateSHA256?.lowercased()
+        if let fingerprint {
+            guard fingerprint.utf8.count == 64,
+                  fingerprint.utf8.allSatisfy({ (48...57).contains($0) || (97...102).contains($0) })
+            else { throw ConfigurationError.pairingRequired }
+        } else if productCommand != .pairDevice {
+            throw ConfigurationError.pairingRequired
+        }
         return Configuration(
-            command: .run,
+            command: productCommand == .run ? .run : .verifyDevice,
             deviceURL: device,
-            pairingCode: pairing,
-            configURL: configFile,
-            pinRevision: pinRevision
+            pairingCode: config.pairing,
+            configURL: configURL,
+            pinRevision: config.pinRevision ?? 0,
+            certificateSHA256: fingerprint
         )
     }
 
     private static func isLANDeviceURL(_ url: URL) -> Bool {
-        guard ["http", "https"].contains(url.scheme?.lowercased() ?? ""),
+        guard url.scheme?.lowercased() == "https",
+              url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil,
+              ["", "/"].contains(url.path),
               let host = url.host?.lowercased() else {
             return false
         }
-        if host.hasSuffix(".local") || host == "localhost" {
-            return true
-        }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        guard parts.count == 4, parts.allSatisfy({ (0...255).contains($0) })
-        else {
+        if host.hasSuffix(".local") { return true }
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        let parts = labels.compactMap { UInt8($0) }
+        guard labels.count == 4, parts.count == 4,
+              parts.map(String.init).joined(separator: ".") == host else {
             return false
         }
         return parts[0] == 10 ||

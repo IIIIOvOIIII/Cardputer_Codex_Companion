@@ -32,6 +32,9 @@ type TelemetryReader struct {
 	lastRateAttempt time.Time
 	lastRateSuccess time.Time
 	cachedLimits    []LimitUsage
+	tail            rolloutTail
+	config          map[string]any
+	configTime      time.Time
 }
 
 func NewTelemetryReader(rpc RPCClient) *TelemetryReader {
@@ -43,15 +46,19 @@ func (reader *TelemetryReader) Read(
 	thread map[string]any,
 	now time.Time,
 ) (Telemetry, error) {
-	configResult, err := reader.rpc.Request(ctx, "config/read", map[string]any{})
-	if err != nil {
-		return Telemetry{}, err
+	if reader.config == nil || now.Before(reader.configTime) || now.Sub(reader.configTime) >= 30*time.Second {
+		result, err := reader.rpc.Request(ctx, "config/read", map[string]any{})
+		if err != nil {
+			return Telemetry{}, err
+		}
+		reader.config = objectValue(result["config"])
+		if reader.config == nil {
+			reader.config = result
+		}
+		reader.configTime = now
 	}
-	configuration := objectValue(configResult["config"])
-	if configuration == nil {
-		configuration = configResult
-	}
-	contextModel, contextEffort := latestTurnContext(stringValue(thread["path"]))
+	configuration := reader.config
+	contextModel, contextEffort := reader.tail.read(stringValue(thread["path"]))
 	model := contextModel
 	if model == "" {
 		model = stringValue(configuration["model"])
@@ -167,7 +174,18 @@ func normalizeIdentity(value string) string {
 	}, value)
 }
 
+type rolloutTail struct {
+	info          os.FileInfo
+	resume        int64
+	model, effort string
+}
+
 func latestTurnContext(path string) (string, string) {
+	var tail rolloutTail
+	return tail.read(path)
+}
+
+func (tail *rolloutTail) read(path string) (string, string) {
 	if path == "" {
 		return "", ""
 	}
@@ -184,40 +202,55 @@ func latestTurnContext(path string) (string, string) {
 	if start < 0 {
 		start = 0
 	}
+	current := rolloutTail{info: info}
+	skipFirst := start > 0
+	if tail.info != nil && os.SameFile(tail.info, info) {
+		if info.Size() == tail.info.Size() && info.ModTime().Equal(tail.info.ModTime()) {
+			return tail.model, tail.effort
+		}
+		if info.Size() > tail.info.Size() && tail.resume >= start {
+			start = tail.resume
+			skipFirst = false
+			current.model, current.effort = tail.model, tail.effort
+		}
+	}
 	if _, err := file.Seek(start, 0); err != nil {
 		return "", ""
 	}
-	reader := bufio.NewReaderSize(file, 64*1024)
-	if start > 0 {
+	limited := &io.LimitedReader{R: file, N: info.Size() - start}
+	reader := bufio.NewReaderSize(limited, 64*1024)
+	if skipFirst {
 		discardLine(reader)
 	}
-	var model string
-	var effort string
 	for {
+		// Resume at the start of the first incomplete line when the file grows.
+		current.resume = info.Size() - limited.N - int64(reader.Buffered())
 		line, readErr := readBoundedLine(reader, maxRPCLineBytes)
-		if line != nil {
-			var event struct {
-				Type    string         `json:"type"`
-				Payload map[string]any `json:"payload"`
-			}
-			if json.Unmarshal(line, &event) == nil &&
-				event.Type == "turn_context" {
-				model = stringValue(event.Payload["model"])
-				effort = stringValue(event.Payload["effort"])
-			}
-		}
 		if errors.Is(readErr, io.EOF) {
 			break
 		}
 		if readErr != nil {
-			break
+			return "", ""
+		}
+		if line != nil {
+			var event struct {
+				Type    string `json:"type"`
+				Payload struct {
+					Model  string `json:"model"`
+					Effort string `json:"effort"`
+				} `json:"payload"`
+			}
+			if json.Unmarshal(line, &event) == nil && event.Type == "turn_context" {
+				current.model, current.effort = event.Payload.Model, event.Payload.Effort
+			}
 		}
 	}
-	return model, effort
+	*tail = current
+	return tail.model, tail.effort
 }
 
 func readBoundedLine(reader *bufio.Reader, maximum int) ([]byte, error) {
-	line := make([]byte, 0, 64*1024)
+	var line []byte
 	overflow := false
 	for {
 		fragment, err := reader.ReadSlice('\n')

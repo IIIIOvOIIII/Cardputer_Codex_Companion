@@ -21,6 +21,11 @@ REQUIRED_REPORT_FIELDS = {
     "duration_seconds",
     "captured_frames",
     "received_frames",
+    "decoded_frames",
+    "rejected_frames",
+    "output_samples",
+    "sink_short_writes",
+    "stalled_windows",
     "source_overruns",
     "transport_drops",
     "sequence_gaps",
@@ -122,6 +127,12 @@ def validate_report(report: dict[str, Any], expected_duration: int) -> None:
     if losses / captured >= 0.01:
         raise ValueError("audio frame loss is not below 1 percent")
     gates = [
+        (int(report["decoded_frames"]) >= minimum_continuous_frames, "audio decoder fell behind"),
+        (int(report["output_samples"]) >= minimum_continuous_frames * duration_ms * 48,
+         "audio sink output incomplete"),
+        (int(report["rejected_frames"]) == 0, "audio jitter window rejected frames"),
+        (int(report["sink_short_writes"]) == 0, "audio sink short write"),
+        (int(report["stalled_windows"]) == 0, "audio output stalled"),
         (int(report["max_gap_ms"]) <= 150, "audio gap exceeds 150 ms"),
         (int(report["ble_reconnects"]) == 0, "BLE reconnect observed"),
         (
@@ -603,6 +614,7 @@ def main(argv: list[str] | None = None) -> int:
         descriptor, samples, tls_active=tls_active
     )
     monitor.start()
+    print("Use the test firmware and keep the Cardputer virtual microphone open in a local audio client.")
     print("USB HIL control ready; microphone will start automatically.")
     started_at = time.monotonic()
     process = subprocess.Popen(

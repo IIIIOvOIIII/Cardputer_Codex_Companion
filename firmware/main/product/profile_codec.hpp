@@ -18,4 +18,5 @@ enum class ProfileCodecResult : uint8_t {
 
 ProfileCodecResult encode_profile(const Profile& profile,
                                   std::string& output);
-ProfileCodecResult decode_profile(std::string_view json, Profile& output);
+ProfileCodecResult decode_profile(std::string_view json, Profile& output,
+                                  std::string_view expected_id = {});

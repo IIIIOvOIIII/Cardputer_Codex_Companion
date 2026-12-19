@@ -44,6 +44,12 @@ int main() {
   assert(safe.revision == 1);
   assert(validate_profile(safe) == ProfileError::none);
 
+  std::string scoped;
+  assert(encode_profile(safe, scoped) == ProfileCodecResult::ok);
+  scoped.insert(1, R"("profile_id":"00000001",)");
+  Profile scoped_copy;
+  assert(decode_profile(scoped,scoped_copy,"00000002") == ProfileCodecResult::invalid);
+  assert(decode_profile(scoped,scoped_copy,"00000001") == ProfileCodecResult::ok);
   Profile invalid = safe;
   invalid.bindings[0].action.kind = ActionKind::text_utf8;
   invalid.bindings[0].action.text.assign(1025, 'x');

@@ -38,7 +38,7 @@ func TestAgentExecutesActionAndPostsChangedOrRequestedSnapshot(t *testing.T) {
 	if err := agent.Step(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if len(machine.actions) != 2 || machine.actions[0] != "select_next" {
+	if len(machine.actions) != 1 || machine.actions[0] != "select_next" {
 		t.Fatalf("actions were not routed: %#v", machine.actions)
 	}
 	if len(deviceClient.snapshots) != 1 ||
@@ -218,4 +218,40 @@ func (machine *fakeCodex) Snapshot(context.Context) (codex.Snapshot, error) {
 func (machine *fakeCodex) Perform(_ context.Context, action string) error {
 	machine.actions = append(machine.actions, action)
 	return nil
+}
+
+type boundMachine struct{ fakeCodex }
+
+func (machine *boundMachine) PerformBound(ctx context.Context, action string, target codex.Snapshot) error {
+	if target.SessionID != "A" {
+		panic("wrong target")
+	}
+	return machine.Perform(ctx, action)
+}
+func TestBoundDelivery(t *testing.T) {
+	machine := &boundMachine{}
+	agent := NewAgent(&fakeDevice{}, machine)
+	agent.lastSnapshot = &codex.Snapshot{Sequence: 9, SessionID: "A"}
+	action := device.ActionEnvelope{Action: "approve", InstanceID: agent.instance, TargetSequence: 9, Sequence: 4, RemainingMS: 400}
+	agent.handle(context.Background(), action, time.Millisecond)
+	agent.handle(context.Background(), action, time.Millisecond)
+	if !agent.success || agent.ack != 4 || len(machine.actions) != 1 {
+		t.Fatal("duplicate or lost receipt")
+	}
+	for i := 0; i < 3; i++ {
+		expired := action
+		expired.Sequence += uint32(i + 1)
+		switch i {
+		case 0:
+			expired.InstanceID = "old"
+		case 1:
+			expired.TargetSequence--
+		case 2:
+			expired.RemainingMS = 1
+		}
+		agent.handle(context.Background(), expired, time.Millisecond)
+		if agent.success || len(machine.actions) != 1 {
+			t.Fatal("invalid target accepted")
+		}
+	}
 }

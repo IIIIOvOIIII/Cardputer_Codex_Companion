@@ -38,7 +38,7 @@ def test_web_login_preserves_device_error_semantics() -> None:
     device_api = Path("web/src/device_api.js").read_text()
     builder = Path("scripts/build_web_assets.py").read_text()
 
-    assert "requestDevice(fetch,path,options,token())" in script
+    assert "requestDevice(fetch, path, options, token())" in script
     assert "loginErrorMessage(error)" in script
     assert "PIN 错误或设备不可达" not in script
     assert 'class DeviceApiError extends Error' in device_api
@@ -100,15 +100,15 @@ def test_web_ui_configures_optional_g0_dual_action() -> None:
     assert "按下 G0 时先发送组合键，再打开或关闭 Mic。" in html
     assert "保存 G0 配置" in html
     assert "function g0ChordPayload" in device_api
-    assert "let g0ChordDraft=" in script
+    assert "let g0ChordDraft =" in script
     assert "/api/v1/settings/g0-chord" in script
     assert "captureG0Chord" in script
     assert "loadG0Chord" in script
     assert "saveG0Chord" in script
-    assert 'showResult("success","G0 双动作配置已保存")' in script
-    assert 'showResult("error",`G0 配置保存失败：${error.message}`)' in script
-    assert '$("g0-chord-form").onsubmit=saveG0Chord' in script
-    assert '$("g0-chord-capture").onkeydown=captureG0Chord' in script
+    assert 'showResult("success", "G0 双动作配置已保存")' in script
+    assert 'showResult("error", `G0 配置保存失败：${error.message}`)' in script
+    assert '$("g0-chord-form").onsubmit = saveG0Chord' in script
+    assert '$("g0-chord-capture").onkeydown = captureG0Chord' in script
 
 
 def test_web_ui_uses_chinese_action_labels_and_key_modal() -> None:
@@ -132,16 +132,16 @@ def test_key_editor_publishes_with_result_dialog_and_rollback() -> None:
     script = Path("web/src/app.js").read_text()
 
     assert ">保存并发布</button>" in html
-    assert "let resultTimer=0" in script
-    assert "function showResult(kind,message)" in script
-    assert '$("result-message").textContent=message' in script
-    assert "resultTimer=setTimeout(closeResult,1500)" in script
-    assert 'showResult("success","键位配置已发布到设备")' in script
-    assert 'showResult("error",`修改失败：${error.message}`)' in script
-    assert "profile.bindings[index]=previous" in script
+    assert "let resultTimer = 0" in script
+    assert "function showResult(kind, message)" in script
+    assert '$("result-message").textContent = message' in script
+    assert "resultTimer = setTimeout(closeResult, 1500)" in script
+    assert 'showResult("success", "键位配置已发布到设备")' in script
+    assert 'showResult("error", `修改失败：${error.message}`)' in script
+    assert "profile.bindings[index] = previous" in script
     assert "async function restorePassthrough()" in script
     assert "await publishProfile(false)" in script
-    assert '$("delete-mapping").onclick=restorePassthrough' in script
+    assert '$("delete-mapping").onclick = restorePassthrough' in script
 
 
 def test_generated_asset_header_is_current() -> None:
@@ -192,3 +192,20 @@ def test_restart_setup_requires_an_explicit_confirmation() -> None:
     assert "/api/v1/setup/restart" in script
     assert "RUN_SETUP_AGAIN" in script
     assert "confirm(" in script
+
+
+def test_device_console_gzip_roundtrip():
+    import gzip
+    import re
+    from scripts.build_web_assets import OUTPUT, document_bytes
+
+    data = bytes.fromhex("".join(re.findall(r"\\x([0-9a-f]{2})", OUTPUT.read_text())))
+    source = document_bytes()
+    assert gzip.decompress(data) == source
+    assert len(data) < len(source)
+    assert Path("web/src/app.js").read_bytes() in source
+    handler = Path("firmware/main/product/product_web.cpp").read_text().split(
+        "esp_err_t root_handler", 1
+    )[1].split("esp_err_t setup_handler", 1)[0]
+    assert '"Content-Encoding", "gzip"' in handler
+    assert "kProductWebHtmlSize" in handler

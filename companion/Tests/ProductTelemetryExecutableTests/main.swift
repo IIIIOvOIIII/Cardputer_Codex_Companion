@@ -317,3 +317,39 @@ let siblings = try FileManager.default.contentsOfDirectory(
 try expect(siblings == ["config.json"], "temporary file cleaned")
 
 print("pairing migration tests passed")
+
+try testSessionSelection()
+try testRolloutCache()
+try testRPCRecoveryAndApprovals()
+print("Selection, rollout cache, RPC recovery and approval tests passed")
+
+var delivery = CompanionDelivery()
+let initial = delivery.outgoing(snapshot)!
+delivery.accepted(initial)
+func envelope(id: UInt32, instance: String, sequence: UInt64) throws -> RemoteActionEnvelope {
+    let json = try JSONSerialization.data(withJSONObject: [
+        "instance_id":instance, "target_sequence":sequence, "remaining_ms":1000,
+        "sequence":id, "action":"approve", "needs_snapshot":false
+    ])
+    return try JSONDecoder().decode(RemoteActionEnvelope.self, from:json)
+}
+let approved = try envelope(id: 8, instance: delivery.instance, sequence: initial.sequence)
+var performed = 0
+for _ in 0..<2 {
+    delivery.handle(approved, elapsed:.milliseconds(2)) { action, target in
+        try expect(action == .approve && target == initial, "wrong approval target")
+        performed += 1
+    }
+    let retry = delivery.outgoing(snapshot)!
+    try expect(retry.actionAck == 8 && retry.actionOK == true, "lost receipt")
+}
+try expect(performed == 1, "duplicated action")
+for (id, agent, target, elapsed) in [
+    (9, "different", 1, 10), (10, delivery.instance, 2, 10), (11, delivery.instance, 1, 1100)
+] {
+    let invalid = try envelope(id: UInt32(id),instance:agent,sequence:UInt64(target))
+    delivery.handle(invalid,elapsed:.milliseconds(elapsed)) { _,_ in performed += 1 }
+    let denied = delivery.outgoing(snapshot)!
+    try expect(denied.actionOK == false && performed == 1, "invalid target accepted")
+}
+print("Snapshot acknowledgement, deduplication, stale command and TTL tests passed")

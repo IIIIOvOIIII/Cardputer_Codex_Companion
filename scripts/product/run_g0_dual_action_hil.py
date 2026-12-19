@@ -4,7 +4,10 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import getpass
+import hashlib
+import http.client
 import ipaddress
 import json
 import os
@@ -12,11 +15,11 @@ import re
 import select
 import subprocess
 import sys
-import tempfile
+import ssl
 import threading
 import time
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -55,69 +58,62 @@ def g0_config(enabled: bool, modifiers: int, usage: int) -> dict[str, Any]:
     }
 
 
-def _curl_config(pairing: str) -> Path:
-    if not re.fullmatch(r"[0-9]{8}", pairing):
-        raise ValueError("device PIN must be exactly 8 digits")
-    descriptor, name = tempfile.mkstemp(prefix="cardputer-g0-", suffix=".curl")
-    path = Path(name)
-    try:
-        os.fchmod(descriptor, 0o600)
-        content = (
-            "silent\n"
-            "show-error\n"
-            "insecure\n"
-            "fail-with-body\n"
-            'header = "Content-Type: application/json"\n'
-            f'header = "X-Cardputer-Pairing: {pairing}"\n'
-            "connect-timeout = 5\n"
-            "max-time = 10\n"
+class PinnedDevice:
+    """Use the already-paired Agent leaf as the only TLS trust anchor."""
+
+    def __init__(self, base_url: str, pairing: str, digest: str) -> None:
+        address = urlsplit(validate_device_url(base_url))
+        self.host = address.hostname
+        self.port = address.port or 443
+        if not re.fullmatch(r"[0-9]{8}", pairing):
+            raise ValueError("device PIN must be exactly 8 digits")
+        if not re.fullmatch(r"[a-fA-F0-9]{64}", digest):
+            raise ValueError("paired device certificate fingerprint required")
+        self.digest = digest.lower()
+        self.pairing = pairing
+        pem = ssl.get_server_certificate((self.host, self.port), timeout=5)
+        self._check_leaf(ssl.PEM_cert_to_DER_cert(pem))
+        # Cardputer certificates identify the device independently of its LAN IP.
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        self.context.check_hostname = False
+        self.context.load_verify_locations(cadata=pem)
+
+    def _check_leaf(self, leaf: bytes) -> None:
+        if hashlib.sha256(leaf).hexdigest() != self.digest:
+            raise ValueError("device certificate mismatch")
+
+    def request(
+        self, path: str, *, method: str = "GET",
+        payload: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        connection = http.client.HTTPSConnection(
+            self.host, self.port, timeout=10, context=self.context,
         )
-        os.write(descriptor, content.encode())
-    finally:
-        os.close(descriptor)
-    return path
+        try:
+            connection.connect()
+            self._check_leaf(connection.sock.getpeercert(binary_form=True))
+            body = None if payload is None else json.dumps(payload).encode()
+            connection.request(method, path, body=body, headers={
+                "Content-Type": "application/json",
+                "X-Cardputer-Pairing": self.pairing,
+            })
+            response = connection.getresponse()
+            if not 200 <= response.status < 300:
+                raise RuntimeError(f"device HTTP {response.status}")
+            value = json.loads(response.read(65536))
+            if not isinstance(value, dict):
+                raise RuntimeError("device returned a non-object response")
+            return value
+        finally:
+            connection.close()
 
 
-def curl_json(
-    base_url: str,
-    pairing: str,
-    path: str,
-    *,
-    method: str = "GET",
-    payload: dict[str, Any] | None = None,
-    run: Callable[..., subprocess.CompletedProcess[str]] = subprocess.run,
-) -> dict[str, Any]:
-    config = _curl_config(pairing)
-    arguments = [
-        "/usr/bin/curl",
-        "--config",
-        str(config),
-        "--request",
-        method,
-        "--url",
-        f"{base_url}{path}",
-    ]
-    if payload is not None:
-        arguments.extend(
-            ["--data-binary", json.dumps(payload, separators=(",", ":"))]
-        )
-    try:
-        completed = run(
-            arguments,
-            check=False,
-            capture_output=True,
-            text=True,
-        )
-        if completed.returncode != 0:
-            raise RuntimeError(
-                f"device request failed with curl exit {completed.returncode}"
-            )
-        value = json.loads(completed.stdout)
-        if not isinstance(value, dict):
-            raise RuntimeError("device returned a non-object response")
-        return value
-    finally:
-        config.unlink(missing_ok=True)
+def _paired_fingerprint() -> str:
+    config = (Path.home() / "Library/Application Support"
+              / "CardputerCodexCompanion/config.json")
+    if not config.exists() or config.stat().st_mode & 0o077:
+        raise ValueError("pair the Mac Agent first or provide --certificate-sha256")
+    return str(json.loads(config.read_text()).get("certificate_sha256", ""))
 
 
 def microphone_state(snapshot: dict[str, Any]) -> str:
@@ -143,8 +139,8 @@ def _hid_values(lines: list[str], key: str) -> list[int]:
     for line in lines:
         value = _json_from_line(line)
         hid = value.get("hid") if value is not None else None
-        if isinstance(hid, dict):
-            values.append(int(hid.get(key, 0)))
+        if isinstance(hid, dict) and type(hid.get(key)) is int:
+            values.append(hid[key])
     return values
 
 
@@ -174,6 +170,21 @@ def _reset_reason(lines: list[str]) -> tuple[int, str]:
     return len(reasons), reasons[-1] if reasons else "none"
 
 
+def _queue_delta(lines: list[str]) -> int | None:
+    values = _hid_values(lines, "queue_failures")
+    if len(values) < 2 or values[0] < 0 or values != sorted(values):
+        return None
+    return values[-1] - values[0]
+
+
+def _completion_successes(lines: list[str]) -> list[bool]:
+    prefix = "g0 dual action completed result="
+    return [
+        bool(re.fullmatch(r"1(?:\x1b\[0m)?", line.split(prefix, 1)[1].strip()))
+        for line in lines if prefix in line
+    ]
+
+
 def build_report(
     lines: list[str],
     *,
@@ -181,22 +192,23 @@ def build_report(
     after_state: str,
     command_result: str,
     elapsed_ms: int,
+    host_chord_received: bool = False,
 ) -> dict[str, Any]:
-    queue_values = _hid_values(lines, "queue_failures")
-    queue_delta = (
-        max(0, queue_values[-1] - queue_values[0])
-        if len(queue_values) >= 2
-        else 0
-    )
+    queue_delta = _queue_delta(lines)
+    completions = _completion_successes(lines)
     boot_count, reset_reason = _reset_reason(lines)
     return {
         "microphone_before": before_state,
         "microphone_after": after_state,
-        "microphone_transitioned": before_state != after_state,
-        "command_result": command_result,
-        "completed": any(
-            "g0 dual action completed result=" in line for line in lines
+        "microphone_transitioned": (
+            _is_stable_microphone_state(before_state)
+            and _is_stable_microphone_state(after_state)
+            and _microphone_is_live(before_state) != _microphone_is_live(after_state)
         ),
+        "command_result": command_result,
+        "completed": bool(completions),
+        "ble_chord_sent": completions == [True],
+        "host_chord_received": host_chord_received,
         "elapsed_ms": int(elapsed_ms),
         "boot_count": boot_count,
         "reset_reason": reset_reason,
@@ -209,17 +221,21 @@ def validate_report(report: dict[str, Any], *, enabled: bool = True) -> None:
         raise ValueError("device reset during G0 HIL")
     if not report["microphone_transitioned"]:
         raise ValueError("microphone state did not transition")
-    if int(report["hid_queue_failure_delta"]) != 0:
+    if report.get("hid_queue_failure_delta") != 0:
         raise ValueError("HID queue failure observed")
     if enabled:
         if report["command_result"] != "queued":
             raise ValueError("G0 dual action was not queued")
         if not report["completed"]:
             raise ValueError("G0 dual action did not complete")
+        if report.get("ble_chord_sent") is not True:
+            raise ValueError("BLE chord transmission failed or ambiguous")
+        if report.get("host_chord_received") is not True:
+            raise ValueError("host chord press and release unverified")
     else:
         if report["command_result"] != "mic_only":
             raise ValueError("disabled G0 did not use Mic-only path")
-        if report["completed"]:
+        if report["completed"] or report.get("host_chord_received"):
             raise ValueError("disabled G0 unexpectedly ran dual action")
 
 
@@ -229,13 +245,10 @@ def build_stress_report(
     expected_iterations: int,
     microphone_transition_count: int,
     elapsed_ms: int,
+    host_chord_count: int = 0,
 ) -> dict[str, Any]:
-    queue_values = _hid_values(lines, "queue_failures")
-    queue_delta = (
-        max(0, queue_values[-1] - queue_values[0])
-        if len(queue_values) >= 2
-        else 0
-    )
+    queue_delta = _queue_delta(lines)
+    completions = _completion_successes(lines)
     stack_values = _task_stack_free_values(lines, "g0-dual")
     boot_count, reset_reason = _reset_reason(lines)
     return {
@@ -243,9 +256,12 @@ def build_stress_report(
         "acknowledgement_count": sum(
             "HIL G0 CLICK " in line for line in lines
         ),
-        "completion_count": sum(
-            "g0 dual action completed result=" in line for line in lines
+        "queued_count": sum(
+            line.strip() == "HIL G0 CLICK QUEUED" for line in lines
         ),
+        "completion_count": len(completions),
+        "ble_chord_count": sum(completions),
+        "host_chord_count": host_chord_count,
         "microphone_transition_count": int(
             microphone_transition_count
         ),
@@ -271,9 +287,15 @@ def validate_stress_report(
         raise ValueError("G0 acknowledgement count mismatch")
     if int(report["completion_count"]) != expected_iterations:
         raise ValueError("G0 completion count mismatch")
+    if report.get("queued_count") != expected_iterations:
+        raise ValueError("G0 queue acknowledgement mismatch")
+    if report.get("ble_chord_count") != expected_iterations:
+        raise ValueError("BLE chord transmission failed")
+    if report.get("host_chord_count") != expected_iterations:
+        raise ValueError("host chord press and release unverified")
     if int(report["microphone_transition_count"]) != expected_iterations:
         raise ValueError("microphone transition count mismatch")
-    if int(report["hid_queue_failure_delta"]) != 0:
+    if report.get("hid_queue_failure_delta") != 0:
         raise ValueError("HID queue failure observed")
     if int(report["g0_stack_min_free_bytes"]) < minimum_stack_free_bytes:
         raise ValueError("G0 task stack headroom below minimum")
@@ -414,8 +436,7 @@ def _microphone_is_live(state: str) -> bool:
 
 
 def _wait_for_stable_microphone_state(
-    base_url: str,
-    pairing: str,
+    device: PinnedDevice,
     timeout: float = 10,
     *,
     opposite_of: str | None = None,
@@ -423,7 +444,7 @@ def _wait_for_stable_microphone_state(
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         state = microphone_state(
-            curl_json(base_url, pairing, "/api/v1/status")
+            device.request("/api/v1/status")
         )
         if _is_stable_microphone_state(state) and (
             opposite_of is None
@@ -444,6 +465,26 @@ def _bounded_iterations(value: str) -> int:
     return parsed
 
 
+@contextmanager
+def _observe_host_chord(probe: Path, modifiers: int, usage: int):
+    with subprocess.Popen(
+        [str(probe), str(modifiers), str(usage)], stdout=subprocess.PIPE,
+    ) as process:
+        try:
+            stream = process.stdout
+            if (not select.select([stream], [], [], 5)[0]
+                    or stream.readline() != b"READY\n"):
+                raise RuntimeError(
+                    "host probe unavailable; check Cardputer and Input Monitoring"
+                )
+            yield
+            if process.wait(timeout=5) != 0:
+                raise RuntimeError("host did not observe the exact chord and release")
+        finally:
+            if process.poll() is None:
+                process.kill()
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser()
     parser.add_argument("--port", required=True, type=Path)
@@ -451,9 +492,14 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--device-url", required=True, type=validate_device_url
     )
     parser.add_argument("--pin-file", type=Path)
+    parser.add_argument("--certificate-sha256", help="default: paired Mac Agent leaf fingerprint")
     parser.add_argument("--modifiers", type=int, default=4)
     parser.add_argument("--usage", type=int, default=25)
     parser.add_argument("--disabled", action="store_true")
+    parser.add_argument(
+        "--host-probe", type=Path, default=Path("build/hil/g0_host_probe"),
+        help="compiled macOS g0_host_probe.m (required for enabled G0)",
+    )
     parser.add_argument(
         "--iterations", type=_bounded_iterations, default=1
     )
@@ -470,6 +516,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if not args.disabled and not os.access(args.host_probe, os.X_OK):
+        raise SystemExit("build scripts/product/g0_host_probe.m before enabled G0 HIL")
     if not args.port.exists():
         raise SystemExit(f"serial port not found: {args.port}")
     try:
@@ -480,26 +528,24 @@ def main(argv: list[str] | None = None) -> int:
     except ValueError as error:
         raise SystemExit(str(error)) from error
 
-    prior = curl_json(
-        args.device_url, pairing, "/api/v1/settings/g0-chord"
+    device = PinnedDevice(
+        args.device_url, pairing, args.certificate_sha256 or _paired_fingerprint()
     )
+    prior = device.request("/api/v1/settings/g0-chord")
     descriptor = os.open(args.port, os.O_RDWR | os.O_NONBLOCK)
     monitor = SerialMonitor(descriptor)
     monitor.start()
     after_state = ""
+    triggered = False
     try:
-        saved = curl_json(
-            args.device_url,
-            pairing,
+        saved = device.request(
             "/api/v1/settings/g0-chord",
             method="PUT",
             payload=desired,
         )
         if saved.get("saved") is not True:
             raise RuntimeError("device did not confirm G0 settings")
-        if curl_json(
-            args.device_url, pairing, "/api/v1/settings/g0-chord"
-        ) != desired:
+        if device.request("/api/v1/settings/g0-chord") != desired:
             raise RuntimeError("G0 settings readback mismatch")
         if not monitor.wait_for_metric_count(1, timeout=3):
             raise TimeoutError("runtime metrics unavailable")
@@ -507,17 +553,10 @@ def main(argv: list[str] | None = None) -> int:
             "g0-dual", 1, timeout=3
         ):
             raise TimeoutError("G0 task metrics unavailable")
-        metric_count = len(
-            _hid_values(monitor.lines, "queue_failures")
-        )
-        g0_metric_count = len(
-            _task_stack_free_values(monitor.lines, "g0-dual")
-        )
         started_at = time.monotonic()
         if args.disabled:
-            before_state = _wait_for_stable_microphone_state(
-                args.device_url, pairing
-            )
+            before_state = _wait_for_stable_microphone_state(device)
+            triggered = True
             monitor.send(b"HIL G0 CLICK\n")
             if not monitor.wait_for_line_count(
                 "HIL G0 CLICK ", 1, timeout=2
@@ -532,11 +571,11 @@ def main(argv: list[str] | None = None) -> int:
             )
             command_result = response.rsplit(" ", 1)[-1].lower()
             after_state = _wait_for_stable_microphone_state(
-                args.device_url, pairing, opposite_of=before_state
+                device, opposite_of=before_state
             )
-            monitor.wait_for_metric_count(
-                metric_count + 1, timeout=3
-            )
+            metric_count = len(_hid_values(monitor.lines, "queue_failures"))
+            if not monitor.wait_for_metric_count(metric_count + 1, timeout=3):
+                raise TimeoutError("post-action runtime metrics unavailable")
             elapsed_ms = int(
                 (time.monotonic() - started_at) * 1000
             )
@@ -550,40 +589,35 @@ def main(argv: list[str] | None = None) -> int:
             validate_report(report, enabled=False)
         else:
             transition_count = 0
+            host_chord_count = 0
             for iteration in range(1, args.iterations + 1):
-                before_state = _wait_for_stable_microphone_state(
-                    args.device_url, pairing
-                )
-                monitor.send(b"HIL G0 CLICK\n")
-                if not monitor.wait_for_line_count(
-                    "HIL G0 CLICK ", iteration, timeout=2
-                ):
-                    raise TimeoutError(
-                        "G0 HIL command acknowledgement timed out"
-                    )
-                acknowledgement = next(
-                    line
-                    for line in reversed(monitor.lines)
-                    if "HIL G0 CLICK " in line
-                )
-                if not acknowledgement.endswith("QUEUED"):
-                    raise RuntimeError(
-                        "G0 dual action was not queued"
-                    )
-                if not monitor.wait_for_line_count(
-                    "g0 dual action completed result=",
-                    iteration,
-                    timeout=2,
-                ):
-                    raise TimeoutError(
-                        "G0 dual action completion timed out"
-                    )
+                before_state = _wait_for_stable_microphone_state(device)
+                with _observe_host_chord(args.host_probe, args.modifiers, args.usage):
+                    triggered = True
+                    monitor.send(b"HIL G0 CLICK\n")
+                    if not monitor.wait_for_line_count(
+                        "HIL G0 CLICK ", iteration, timeout=2
+                    ):
+                        raise TimeoutError("G0 HIL acknowledgement timed out")
+                    if not monitor.wait_for_line_count(
+                        "g0 dual action completed result=", iteration, timeout=2
+                    ):
+                        raise TimeoutError("G0 HIL completion timed out")
+                    lines = monitor.lines
+                    acknowledgements = [
+                        line.strip() for line in lines if "HIL G0 CLICK " in line
+                    ]
+                    if acknowledgements != ["HIL G0 CLICK QUEUED"] * iteration:
+                        raise RuntimeError("G0 dual action was not queued exactly once")
+                    if _completion_successes(lines) != [True] * iteration:
+                        raise RuntimeError("G0 BLE chord failed or duplicated")
+                host_chord_count += 1
                 after_state = _wait_for_stable_microphone_state(
-                    args.device_url,
-                    pairing,
-                    opposite_of=before_state,
+                    device, opposite_of=before_state,
                 )
                 transition_count += 1
+            metric_count = len(_hid_values(monitor.lines, "queue_failures"))
+            g0_metric_count = len(_task_stack_free_values(monitor.lines, "g0-dual"))
             if not monitor.wait_for_metric_count(
                 metric_count + 1, timeout=3
             ):
@@ -599,43 +633,41 @@ def main(argv: list[str] | None = None) -> int:
                 monitor.lines,
                 expected_iterations=args.iterations,
                 microphone_transition_count=transition_count,
+                host_chord_count=host_chord_count,
                 elapsed_ms=elapsed_ms,
             )
             validate_stress_report(
                 report,
                 expected_iterations=args.iterations,
             )
-        args.output.parent.mkdir(parents=True, exist_ok=True)
-        args.output.write_text(
-            json.dumps(report, indent=2, sort_keys=True) + "\n"
-        )
-        print(f"PASS: {args.output}")
-        return 0
     finally:
-        if after_state in {"STARTING", "LIVE24", "LIVE16", "STOPPING"}:
-            try:
-                monitor.send(b"HIL MIC STOP\n")
-                monitor.wait_for_any(
-                    (
-                        "HIL MIC STOP ACCEPTED",
-                        "HIL MIC STOP NOOP",
-                        "HIL MIC STOP REJECTED",
-                    ),
-                    timeout=2,
-                )
-            except Exception:
-                pass
         try:
-            curl_json(
-                args.device_url,
-                pairing,
-                "/api/v1/settings/g0-chord",
-                method="PUT",
-                payload=prior,
-            )
+            try:
+                if triggered:
+                    monitor.send(b"HIL MIC STOP\n")
+                    if not monitor.wait_for_any(
+                        ("HIL MIC STOP ACCEPTED", "HIL MIC STOP NOOP"),
+                        timeout=2,
+                    ):
+                        raise RuntimeError("check microphone: stop was not confirmed")
+                    if _wait_for_stable_microphone_state(device) != "READY":
+                        raise RuntimeError("check microphone: still live after cleanup")
+            finally:
+                device.request(
+                    "/api/v1/settings/g0-chord", method="PUT", payload=prior,
+                )
+                if device.request("/api/v1/settings/g0-chord") != prior:
+                    raise RuntimeError("G0 settings restore failed")
         finally:
             monitor.stop()
             os.close(descriptor)
+
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(
+        json.dumps(report, indent=2, sort_keys=True) + "\n"
+    )
+    print(f"PASS: {args.output}")
+    return 0
 
 
 if __name__ == "__main__":

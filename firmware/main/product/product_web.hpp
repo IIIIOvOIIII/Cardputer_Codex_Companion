@@ -305,7 +305,9 @@ inline constexpr std::array<ProductWebRoute, 20> kProductWebRoutes{{
 #ifdef ESP_PLATFORM
 #include "esp_err.h"
 
-using ProductCompanionSnapshotHandler = void (*)(std::string_view json);
+#include "product/companion_protocol.hpp"
+using ProductCompanionSnapshotHandler = CompanionMessageResult (*)(std::string_view json, uint64_t* accepted);
+PendingAction companion_poll(uint64_t now);
 using ProductCompanionHeartbeatHandler = void (*)();
 using ProductOnboardingRestartHandler = bool (*)();
 using ProductG0ChordGetHandler = ProductWebG0ChordSettings (*)();
@@ -314,7 +316,7 @@ using ProductG0ChordApplyHandler =
 
 esp_err_t product_web_start();
 bool product_web_tls_resource_window_active();
-const char* product_web_pairing_code();
+std::string product_web_pairing_code();
 void product_web_set_status(ServiceState ble, ServiceState wifi,
                             ServiceState companion);
 void product_web_set_onboarding(OnboardingStep step);
@@ -342,5 +344,5 @@ bool product_web_profile_summaries(
 esp_err_t product_web_rotate_pin(std::string_view pin);
 bool product_web_action(uint8_t layer, uint8_t physical_key, KeyAction* action);
 bool product_web_profile_name(char* output, std::size_t output_size);
-void product_web_queue_codex_action(CodexAction action);
+
 #endif

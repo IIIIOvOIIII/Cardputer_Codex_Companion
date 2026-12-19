@@ -2,12 +2,14 @@ package codex
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os/exec"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -26,14 +28,16 @@ func (err RemoteError) Error() string {
 }
 
 type Process struct {
-	mutex           sync.Mutex
-	commandFactory  func() *exec.Cmd
-	command         *exec.Cmd
-	input           io.WriteCloser
-	scanner         *bufio.Scanner
-	nextID          uint64
-	pendingApproval any
-	initialized     bool
+	mutex          sync.Mutex
+	commandFactory func() *exec.Cmd
+	command        *exec.Cmd
+	input          io.WriteCloser
+	scanner        *bufio.Scanner
+	output         io.ReadCloser
+	nextID         uint64
+	approvals      map[any]approval
+	nextHandle     uint64
+	initialized    bool
 
 	Attempts   int
 	RetryDelay func(attempt int) time.Duration
@@ -67,22 +71,27 @@ func (process *Process) Request(
 	process.mutex.Lock()
 	defer process.mutex.Unlock()
 	attempts := process.attemptCount()
+	if method == "turn/interrupt" {
+		if !process.initialized {
+			return nil, errTarget
+		}
+		attempts = 1
+	}
 	var lastErr error
 	for attempt := 1; attempt <= attempts; attempt++ {
 		if err := process.ensureStartedLocked(ctx); err != nil {
-			lastErr = err
-		} else {
-			result, err := process.requestOnceLocked(ctx, method, params)
-			if err == nil {
-				return result, nil
-			}
-			var remote RemoteError
-			if errors.As(err, &remote) {
-				return nil, err
-			}
-			lastErr = err
-			process.stopLocked(true)
+			return nil, err
 		}
+		result, err := process.requestOnceLocked(ctx, method, params)
+		if err == nil {
+			return result, nil
+		}
+		var remote RemoteError
+		if errors.As(err, &remote) {
+			return nil, err
+		}
+		lastErr = err
+		process.stopLocked(true)
 		if attempt < attempts {
 			if err := waitForRetry(ctx, process.retryDelay(attempt)); err != nil {
 				return nil, err
@@ -92,26 +101,84 @@ func (process *Process) Request(
 	return nil, lastErr
 }
 
-func (process *Process) RespondToPendingApproval(
-	ctx context.Context,
-	approved bool,
-) error {
+type approval struct {
+	thread, turn, handle string
+}
+
+func (process *Process) observe(method string, object map[string]any) error {
+	params := objectValue(object["params"])
+	thread := stringValue(params["threadId"])
+	switch method {
+	case "item/commandExecution/requestApproval", "item/fileChange/requestApproval":
+		turn := stringValue(params["turnId"])
+		id := object["id"]
+		switch id.(type) {
+		case string, json.Number:
+		default:
+			return errTarget
+		}
+		if thread == "" || turn == "" || len(process.approvals) >= 128 {
+			return errTarget
+		}
+		if process.approvals == nil {
+			process.approvals = make(map[any]approval)
+		}
+		if _, exists := process.approvals[id]; exists {
+			return errTarget
+		}
+		process.nextHandle++
+		process.approvals[id] = approval{thread, turn, strconv.FormatUint(process.nextHandle, 10)}
+	case "serverRequest/resolved":
+		switch id := params["requestId"].(type) {
+		case string, json.Number:
+			delete(process.approvals, id)
+		}
+	case "turn/completed":
+		turn := stringValue(objectValue(params["turn"])["id"])
+		for id, pending := range process.approvals {
+			if pending.thread == thread && pending.turn == turn {
+				delete(process.approvals, id)
+			}
+		}
+	}
+	return nil
+}
+
+func (process *Process) approvalLocked(thread string, turn string) (any, string) {
+	var id any
+	handle := ""
+	for next, pending := range process.approvals {
+		if pending.thread == thread && pending.turn == turn {
+			if id != nil {
+				return nil, ""
+			}
+			id, handle = next, pending.handle
+		}
+	}
+	return id, handle
+}
+
+func (process *Process) ApprovalID(thread, turn string) string {
 	process.mutex.Lock()
 	defer process.mutex.Unlock()
-	if err := process.ensureStartedLocked(ctx); err != nil {
+	_, handle := process.approvalLocked(thread, turn)
+	return handle
+}
+
+func (process *Process) Respond(ctx context.Context, thread, turn, request string, approved bool) error {
+	process.mutex.Lock()
+	defer process.mutex.Unlock()
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if process.pendingApproval == nil {
-		return nil
+	id, handle := process.approvalLocked(thread, turn)
+	if !process.initialized || id == nil || handle != request {
+		return errTarget
 	}
-	id := process.pendingApproval
-	process.pendingApproval = nil
+	delete(process.approvals, id)
 	return process.sendLocked(map[string]any{
-		"jsonrpc": "2.0",
-		"id":      id,
-		"result": map[string]any{
-			"decision": map[bool]string{true: "accept", false: "decline"}[approved],
-		},
+		"jsonrpc": "2.0", "id": id,
+		"result": map[string]any{"decision": map[bool]string{true: "accept", false: "decline"}[approved]},
 	})
 }
 
@@ -144,7 +211,7 @@ func (process *Process) ensureStartedLocked(ctx context.Context) error {
 				"clientInfo": map[string]any{
 					"name":    "cardputer-companion",
 					"title":   "Cardputer Codex Companion",
-					"version": "1.3.5",
+					"version": "1.5.0",
 				},
 				"capabilities": map[string]any{"experimentalApi": false},
 			})
@@ -195,8 +262,9 @@ func (process *Process) startOnceLocked() error {
 	process.command = command
 	process.input = input
 	process.scanner = scanner
+	process.output = output
 	process.initialized = false
-	process.pendingApproval = nil
+	process.approvals = nil
 	return nil
 }
 
@@ -207,6 +275,11 @@ func (process *Process) requestOnceLocked(
 ) (map[string]any, error) {
 	if process.command == nil || process.scanner == nil {
 		return nil, errors.New("Codex app-server is not running")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	defer cancel()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	process.nextID++
 	requestID := process.nextID
@@ -227,11 +300,15 @@ func (process *Process) requestOnceLocked(
 			break
 		}
 		var object map[string]any
-		if err := json.Unmarshal(process.scanner.Bytes(), &object); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(process.scanner.Bytes()))
+		decoder.UseNumber() // Preserve the exact RPC ID even beyond floating-point precision.
+		if err := decoder.Decode(&object); err != nil {
 			continue
 		}
-		if isApprovalRequest(object) {
-			process.pendingApproval = object["id"]
+		if method, ok := object["method"].(string); ok {
+			if err := process.observe(method, object); err != nil {
+				return nil, err
+			}
 			continue
 		}
 		responseID, ok := numericID(object["id"])
@@ -269,6 +346,7 @@ func (process *Process) scanLocked(ctx context.Context) (bool, error) {
 		if process.command != nil && process.command.Process != nil {
 			_ = process.command.Process.Kill()
 		}
+		_ = process.output.Close()
 		<-result
 		return false, ctx.Err()
 	}
@@ -295,8 +373,9 @@ func (process *Process) stopLocked(force bool) error {
 	process.command = nil
 	process.input = nil
 	process.scanner = nil
+	process.output = nil
 	process.initialized = false
-	process.pendingApproval = nil
+	process.approvals = nil
 	if command == nil || command.Process == nil {
 		return nil
 	}
@@ -352,6 +431,9 @@ func waitForRetry(ctx context.Context, delay time.Duration) error {
 
 func numericID(value any) (uint64, bool) {
 	switch typed := value.(type) {
+	case json.Number:
+		n, err := strconv.ParseUint(string(typed), 10, 64)
+		return n, err == nil
 	case float64:
 		if typed < 0 || typed != float64(uint64(typed)) {
 			return 0, false
@@ -367,15 +449,6 @@ func numericID(value any) (uint64, bool) {
 	default:
 		return 0, false
 	}
-}
-
-func isApprovalRequest(object map[string]any) bool {
-	if object["id"] == nil {
-		return false
-	}
-	method, _ := object["method"].(string)
-	return method == "item/commandExecution/requestApproval" ||
-		method == "item/fileChange/requestApproval"
 }
 
 func normalizeWaitError(err error) error {

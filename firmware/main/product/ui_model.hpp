@@ -60,6 +60,9 @@ class UiModel {
   void expire_microphone_error(uint64_t now_ms);
   void set_profile(std::string_view profile);
   void set_web(std::string_view ipv4, std::string_view pairing_code);
+  void set_action_status(std::string_view value) {
+    if (action_status_ != value) { action_status_ = value; ++revision_; }
+  }
   void set_session(std::string_view title, std::string_view cwd,
                    std::string_view state, uint8_t approvals, uint8_t inputs);
   void set_codex(std::string_view model, std::string_view thinking_level,
@@ -124,6 +127,7 @@ class UiModel {
   std::string profile_ = "SAFE";
   std::string ipv4_ = "0.0.0.0";
   std::string pairing_code_ = "--------";
+  std::string action_status_;
   std::string session_title_ = "NO SESSION";
   std::string cwd_ = "-";
   std::string session_state_ = "OFFLINE";

@@ -184,10 +184,8 @@ MacroResult MacroEngine::execute_leaf(
       for (uint8_t index = 0; index < usage_count; ++index) {
         report.keys[index] = usages[index];
       }
-      sink_.send_hid(report);
-      sink_.delay_hid(kHidPressDurationMs);
-      release_all();
-      return MacroResult::ok;
+      return sink_.tap_hid(report, kHidPressDurationMs)
+                 ? MacroResult::ok : MacroResult::unavailable;
     }
     case ActionKind::text_utf8:
       if (text.empty() || text.size() > kMaxTextUtf8Bytes) {
@@ -198,9 +196,9 @@ MacroResult MacroEngine::execute_leaf(
         for (const char character : text) {
           HidReport report;
           ascii_hid_report(character, &report);
-          sink_.send_hid(report);
-          sink_.delay_hid(kHidPressDurationMs);
-          release_all();
+          if (!sink_.tap_hid(report, kHidPressDurationMs)) {
+            return MacroResult::unavailable;
+          }
           sink_.delay_hid(kHidReleaseDurationMs);
         }
         return MacroResult::ok;

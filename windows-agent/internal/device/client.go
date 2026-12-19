@@ -26,11 +26,14 @@ const (
 )
 
 type ActionEnvelope struct {
-	Sequence      uint32 `json:"sequence"`
-	Action        string `json:"action"`
-	NeedsSnapshot bool   `json:"needs_snapshot"`
-	NextPairing   string `json:"next_pairing,omitempty"`
-	PINRevision   uint32 `json:"pin_revision,omitempty"`
+	InstanceID     string `json:"instance_id"`
+	TargetSequence uint64 `json:"target_sequence"`
+	RemainingMS    int    `json:"remaining_ms"`
+	Sequence       uint32 `json:"sequence"`
+	Action         string `json:"action"`
+	NeedsSnapshot  bool   `json:"needs_snapshot"`
+	NextPairing    string `json:"next_pairing,omitempty"`
+	PINRevision    uint32 `json:"pin_revision,omitempty"`
 }
 
 type Client struct {
@@ -178,9 +181,19 @@ func (client *Client) PostStatus(ctx context.Context, snapshot any) error {
 		return fmt.Errorf("device status transport failed: %w", err)
 	}
 	defer response.Body.Close()
-	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, maxResponseBytes))
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return fmt.Errorf("device returned HTTP status %d", response.StatusCode)
+	}
+	var ack struct {
+		Accepted bool    `json:"accepted"`
+		Sequence *uint64 `json:"accepted_sequence"`
+	}
+	var sent struct {
+		Sequence uint64 `json:"sequence"`
+	}
+	if json.NewDecoder(io.LimitReader(response.Body, maxResponseBytes)).Decode(&ack) != nil ||
+		!ack.Accepted || (ack.Sequence != nil && (json.Unmarshal(body, &sent) != nil || *ack.Sequence != sent.Sequence)) {
+		return errors.New("device did not acknowledge snapshot")
 	}
 	return nil
 }
@@ -204,6 +217,7 @@ func requestAction(
 		return ActionEnvelope{}, 0, errors.New("create device heartbeat request")
 	}
 	request.Header.Set(PairingHeader, pairingPIN)
+	request.Header.Set("X-Companion-Protocol", "2")
 	request.Header.Set("Accept", "application/json")
 	response, err := httpClient.Do(request)
 	if err != nil {
@@ -227,7 +241,8 @@ func requestAction(
 
 func newHTTPClient(tlsConfig *tls.Config) *http.Client {
 	return &http.Client{
-		Timeout: defaultClientTimeout,
+		CheckRedirect: func(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse },
+		Timeout:       defaultClientTimeout,
 		Transport: &http.Transport{
 			Proxy:                 http.ProxyFromEnvironment,
 			TLSClientConfig:       tlsConfig,

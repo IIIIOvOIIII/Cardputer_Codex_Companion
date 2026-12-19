@@ -4,25 +4,14 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 import sys
+import json
 
 
-VERSION = "1.3.5"
-ALLOWED = {
-    f"{VERSION}-SHA256SUMS",
+MANIFEST = json.loads((Path(__file__).resolve().parents[2] / "release/product-release.json").read_text())
+ALLOWED = set(MANIFEST["artifacts"].values()) | {
     "CardputerAudioBridge",
     "CardputerCodexMicrophone.driver",
     "CardputerCompanion.app",
-    "CardputerCompanion-mac-installer",
-    f"CardputerCompanion-{VERSION}-windows-amd64.zip",
-    f"CardputerCompanion-{VERSION}-windows-arm64.zip",
-    f"CardputerCompanion-{VERSION}-windows-x64-setup.exe",
-    f"CardputerCompanion-{VERSION}-web-installer.zip",
-    f"Cardputer-Codex-Companion-{VERSION}-app.bin",
-    f"Cardputer-Codex-Companion-{VERSION}-factory.bin",
-    "Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin",
-    "Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin",
-    "cardputer_codex_companion-full.bin",
-    "cardputer_codex_companion.bin",
     "com.lynx.cardputer-audio-bridge.plist",
 }
 

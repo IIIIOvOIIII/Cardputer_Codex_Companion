@@ -30,56 +30,10 @@ void PinRotationState::set_current(
 ) {
   if (!pin_value_is_valid(pin)) return;
   current_ = pin;
-  previous_.clear();
-  previous_expires_ms_ = 0;
   revision_ = revision;
 }
 
-void PinRotationState::restore(uint32_t revision) {
-  revision_ = revision;
+PinAuthorization PinRotationState::authorize(std::string_view candidate) const {
+  return pin_value_is_valid(candidate) && constant_time_pin_equal(candidate, current_)
+      ? PinAuthorization::current : PinAuthorization::denied;
 }
-
-bool PinRotationState::rotate(
-    std::string_view old_pin,
-    std::string_view new_pin,
-    uint64_t now_ms
-) {
-  if (!pin_value_is_valid(new_pin) ||
-      !constant_time_pin_equal(old_pin, current_) ||
-      constant_time_pin_equal(old_pin, new_pin)) {
-    return false;
-  }
-  previous_ = current_;
-  current_ = new_pin;
-  previous_expires_ms_ = now_ms + kPreviousPinGraceMs;
-  ++revision_;
-  return true;
-}
-
-PinAuthorization PinRotationState::authorize(
-    std::string_view candidate,
-    bool is_companion_action,
-    uint64_t now_ms
-) {
-  if (constant_time_pin_equal(candidate, current_)) {
-    previous_.clear();
-    previous_expires_ms_ = 0;
-    return PinAuthorization::current;
-  }
-  if (is_companion_action && !previous_.empty() &&
-      now_ms < previous_expires_ms_ &&
-      constant_time_pin_equal(candidate, previous_)) {
-    return PinAuthorization::previous_companion_action;
-  }
-  if (now_ms >= previous_expires_ms_) {
-    previous_.clear();
-    previous_expires_ms_ = 0;
-  }
-  return PinAuthorization::denied;
-}
-
-std::optional<std::string_view> PinRotationState::next_pairing() const {
-  if (previous_.empty()) return std::nullopt;
-  return current_;
-}
-

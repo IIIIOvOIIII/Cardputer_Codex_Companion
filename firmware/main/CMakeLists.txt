@@ -77,7 +77,6 @@ idf_component_register(
         "product/audio_protocol.cpp"
         "product/ima_adpcm.cpp"
         "product/microphone_state.cpp"
-        "product/hil_serial_control.cpp"
         "product/audio_capture.cpp"
         "product/ble_audio_transport.cpp"
         "product/microphone_controller.cpp"
@@ -114,6 +113,11 @@ idf_component_register(
 target_compile_definitions(
     ${COMPONENT_LIB}
     PRIVATE CARDPUTER_PRODUCT_VERSION="${PROJECT_VER}")
+option(CARDPUTER_ENABLE_HIL "Enable USB test commands in lab builds only" OFF)
+if(CARDPUTER_ENABLE_HIL)
+    target_sources(${COMPONENT_LIB} PRIVATE product/hil_serial_control.cpp)
+    target_compile_definitions(${COMPONENT_LIB} PRIVATE CARDPUTER_ENABLE_HIL=1)
+endif()
 if(CARDPUTER_LAUNCHER_BUILD)
     target_compile_definitions(
         ${COMPONENT_LIB}

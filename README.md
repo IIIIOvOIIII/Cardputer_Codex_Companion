@@ -4,11 +4,13 @@
 
 Cardputer Codex Companion turns an [M5Stack Cardputer](https://docs.m5stack.com/en/core/Cardputer) into a LAN-only Codex remote display, a programmable Bluetooth keyboard, and an optional wireless microphone for macOS.
 
-[Launcher 1.3.7l Beta](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.3.7l) · [Factory 1.3.5](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.3.5) · [Firmware downloads and installer](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)
+[Launcher 1.5.0l Beta](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.5.0l) · [Factory 1.5.0](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.5.0) · [Firmware downloads and installer](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)
 
-**Keeping M5Launcher?** [Choose Upgrade or Fresh](#launcher-137l) before copying a file to your SD card. The Factory installer removes M5Launcher.
+**Keeping M5Launcher?** [Choose Upgrade or Fresh](#launcher-150l) before copying a file to your SD card. The Factory installer removes M5Launcher.
 
 **Recommended companion: [Type4Me](https://github.com/joewongjc/type4me).**
+
+> **1.5.0 and 1.5.0l are prereleases awaiting hardware validation.** Use the matching GitHub Release downloads. The live installer may serve an older stable build. Upgrade the Agent with the firmware. Legacy Mac configurations need explicit pairing using `./install.sh install --re-pair` after verifying the device. Allow Local Network access. Changing the PIN revokes the previous PIN immediately. Sign in and pair each host again. Approvals and interruptions require a matching confirmed target. See the [validation checklist](docs/VALIDATION_150.md).
 
 ## Overview
 
@@ -45,37 +47,37 @@ The public firmware contains no Wi-Fi credentials, device PIN, pairing data, pri
 | Machine Agent | macOS 14 or later | Full feature set |
 | Machine Agent | Windows 10 22H2 / Windows 11 | Codex state/actions and pet sync |
 | Bluetooth microphone | macOS only | Installs a HAL driver and AudioBridge |
-| Unicode GATT injection | macOS only | Windows support is not included in 1.3.5 |
+| Unicode GATT injection | macOS only | Windows support is not included in 1.5.0 |
 
 The firmware does not provide Internet or out-of-LAN Codex control.
 
 ## Firmware Installation
 
-### Launcher 1.3.7l
+### Launcher 1.5.0l
 
 Open **PMan** in M5Launcher 3.1.0. Look for Companion’s dedicated `assets` partition of type `data/SPIFFS`. Back up your device before changing any partition.
 
 | What you see in PMan | Download | In the Launcher SD menu |
 | --- | --- | --- |
-| Companion is installed and `assets` is at least **1,920 KiB** | [**Upgrade** · Keep existing data](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin) | Select **Update** for the existing app. This preserves pets and profiles. |
-| First installation and **no** `assets` partition | [**Fresh** · New installation](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin) | Select **Install**. Fresh writes the first sector and can overwrite existing pet data. |
+| Companion is installed and `assets` is at least **1,920 KiB** | [**Upgrade** · Keep existing data](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.5.0l/Cardputer-Codex-Companion-1.5.0l-launcher-upgrade.bin) | Select **Update** for the existing app. This preserves pets and profiles. |
+| First installation and **no** `assets` partition | [**Fresh** · New installation](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.5.0l/Cardputer-Codex-Companion-1.5.0l-launcher-fresh.bin) | Select **Install**. Fresh writes the first sector and can overwrite existing pet data. |
 
-**If you see `TOO SMALL`, stop before installing.** The 1.3.5l image could leave only 448 KiB. Upgrade reuses the existing partition without enlarging it. Back up the full flash and expand `assets` to **1,920 KiB** (`0x1E0000`) in PMan, keeping its start unchanged. Stop if any other partition would move or overlap, or if the existing partition is missing, shared or of the wrong type. Once the layout is correct, use **Upgrade**.
+**If you see `TOO SMALL`, stop before installing.** The older 1.3.5l image could leave only 448 KiB. Upgrade reuses the existing partition without enlarging it. Back up the full flash and expand `assets` to **1,920 KiB** (`0x1E0000`) in PMan, keeping its start unchanged. Stop if any other partition would move or overlap, or if the existing partition is missing, shared or of the wrong type. Once the layout is correct, use **Upgrade**.
 
-1. Download only the file for your layout. Compare its SHA-256 with the matching filename in [1.3.7l-SHA256SUMS](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/1.3.7l-SHA256SUMS). On macOS, run `shasum -a 256` followed by the downloaded filename.
+1. Download only the file for your layout. Compare its SHA-256 with the matching filename in [1.5.0l-SHA256SUMS](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.5.0l/1.5.0l-SHA256SUMS). On macOS, run `shasum -a 256` followed by the downloaded filename.
 2. Copy the file to the SD card. If **Update** is missing, put the upgrade file in a separate folder using the previous installation filename. Keep the original file. Avoid restoring an old backup over live data.
-3. After reboot, confirm **1.3.7l** and **STORAGE:READY** on the device status page.
+3. After reboot, confirm **1.5.0l** and **STORAGE:READY** on the device status page.
 
 Use the SD menu for these images. Never flash either merged file directly over USB. The 2.8.0 allocation logic was checked in source only. See the [hardware verification report](docs/validation/launcher-310-assets-137l.md).
 
-### Factory 1.3.5
+### Factory 1.5.0
 
 **This removes M5Launcher** and resets Wi-Fi, PIN, keyboard profiles, pets, onboarding state and BLE pairing. Back up the device first.
 
 The simplest route is the
 [project Web Serial installer](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)
 in desktop Chrome or Edge over HTTPS. Connect the Cardputer by USB and select
-**Install Factory Firmware 1.3.5**.
+**Install Factory Firmware 1.5.0**.
 
 To flash from a terminal, install Python 3 and
 [esptool](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/installation.html),
@@ -87,7 +89,7 @@ macOS example:
 python3 -m esptool --chip esp32s3 \
   --port /dev/cu.usbmodemXXXX -b 460800 \
   --before default_reset --after hard_reset \
-  write_flash 0x0 Cardputer-Codex-Companion-1.3.5-factory.bin
+  write_flash 0x0 Cardputer-Codex-Companion-1.5.0-factory.bin
 ```
 
 Windows example:
@@ -96,7 +98,7 @@ Windows example:
 py -m esptool --chip esp32s3 `
   --port COM5 -b 460800 `
   --before default_reset --after hard_reset `
-  write_flash 0x0 Cardputer-Codex-Companion-1.3.5-factory.bin
+  write_flash 0x0 Cardputer-Codex-Companion-1.5.0-factory.bin
 ```
 
 The Factory image deliberately leaves Wi-Fi configuration erased and replaces
@@ -112,7 +114,7 @@ versioned application image at the fixed offset `0x20000`:
 python3 -m esptool --chip esp32s3 \
   --port /dev/cu.usbmodemXXXX -b 460800 \
   --before default_reset --after hard_reset \
-  write_flash 0x20000 Cardputer-Codex-Companion-1.3.5-app.bin
+  write_flash 0x20000 Cardputer-Codex-Companion-1.5.0-app.bin
 ```
 
 Never write the application-only image at `0x0`, and never use this
@@ -200,12 +202,12 @@ Perform a clean uninstall, including pairing configuration and logs:
 On Windows x64, run:
 
 ```text
-CardputerCompanion-1.3.5-windows-x64-setup.exe
+CardputerCompanion-1.5.0-windows-x64-setup.exe
 ```
 
 The per-user installer writes to `%LOCALAPPDATA%\CardputerCodexCompanion`, creates a least-privilege logon Scheduled Task, and adds Pair Device, Status, Doctor, and Uninstall shortcuts to the Start Menu. It does not install a driver or Windows service and does not require administrator rights.
 
-For Windows ARM64, extract `CardputerCompanion-1.3.5-windows-arm64.zip` and run:
+For Windows ARM64, extract `CardputerCompanion-1.5.0-windows-arm64.zip` and run:
 
 ```text
 cardputer-agent.exe pair
@@ -215,7 +217,7 @@ cardputer-agent.exe doctor
 
 The PIN is masked and protected with Windows DPAPI for the current user. Uninstall from **Installed apps** or the Start Menu. Windows uninstall removes the Agent, task, configuration, logs, shortcuts, and uninstall registration.
 
-Windows 1.3.5 does not include Unicode GATT injection or the Bluetooth microphone.
+Windows 1.5.0 does not include Unicode GATT injection or the Bluetooth microphone.
 
 ## Web Console and Device Controls
 
@@ -264,16 +266,16 @@ scripts/build_web_assets.py --check
 
 The complete gate builds:
 
-- `dist/Cardputer-Codex-Companion-1.3.5-factory.bin`;
-- `dist/Cardputer-Codex-Companion-1.3.5-app.bin`;
-- `dist/Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin`
-- `dist/Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin`
+- `dist/Cardputer-Codex-Companion-1.5.0-factory.bin`;
+- `dist/Cardputer-Codex-Companion-1.5.0-app.bin`;
+- `dist/Cardputer-Codex-Companion-1.5.0l-launcher-fresh.bin`
+- `dist/Cardputer-Codex-Companion-1.5.0l-launcher-upgrade.bin`
 - `dist/cardputer_codex_companion-full.bin`;
 - `dist/cardputer_codex_companion.bin`;
 - `dist/CardputerCompanion-mac-installer/`;
 - Windows x64 installer and amd64/ARM64 portable archives;
-- `dist/CardputerCompanion-1.3.5-web-installer.zip`;
-- `dist/1.3.5-SHA256SUMS`.
+- `dist/CardputerCompanion-1.5.0-web-installer.zip`;
+- `dist/1.5.0-SHA256SUMS`.
 
 See [PUBLIC_RELEASE.md](docs/PUBLIC_RELEASE.md) for the security and artifact boundary and [WINDOWS_AGENT.md](docs/WINDOWS_AGENT.md) for Windows-specific details.
 

@@ -6,7 +6,14 @@ import (
 	"time"
 )
 
+var errTarget = errors.New("Codex action target unavailable or ambiguous")
+
 type Snapshot struct {
+	InstanceID    string       `json:"instance_id,omitempty"`
+	ActionAck     uint32       `json:"action_ack,omitempty"`
+	ActionOK      bool         `json:"action_ok,omitempty"`
+	TurnID        string       `json:"turn_id,omitempty"`
+	RequestID     string       `json:"request_id,omitempty"`
 	Type          string       `json:"type"`
 	Sequence      uint64       `json:"sequence"`
 	SessionID     string       `json:"session_id"`
@@ -25,6 +32,9 @@ type Snapshot struct {
 }
 
 func (snapshot Snapshot) SameContent(other Snapshot) bool {
+	snapshot.InstanceID, other.InstanceID = "", ""
+	snapshot.ActionAck, other.ActionAck = 0, 0
+	snapshot.ActionOK, other.ActionOK = false, false
 	snapshot.Sequence = 0
 	other.Sequence = 0
 	left, _ := snapshotContent(snapshot)
@@ -33,11 +43,19 @@ func (snapshot Snapshot) SameContent(other Snapshot) bool {
 }
 
 type Adapter struct {
-	rpc       RPCClient
-	telemetry *TelemetryReader
-	threads   []map[string]any
-	selected  int
-	sequence  uint64
+	rpc          RPCClient
+	telemetry    *TelemetryReader
+	threads      []map[string]any
+	selected     int
+	manualThread string
+	cachedTurn   turnHint
+	sequence     uint64
+}
+
+type turnHint struct {
+	thread, turn string
+	updated      int
+	expires      time.Time
 }
 
 func NewAdapter(rpc RPCClient) *Adapter {
@@ -65,15 +83,22 @@ func (adapter *Adapter) Snapshot(ctx context.Context) (Snapshot, error) {
 		return Snapshot{}, err
 	}
 	adapter.threads = objectSlice(result["data"])
-	if active := activeThreadIndex(adapter.threads); active >= 0 {
-		adapter.selected = active
-	} else if len(adapter.threads) == 0 {
-		adapter.selected = 0
-	} else if adapter.selected >= len(adapter.threads) {
-		adapter.selected = len(adapter.threads) - 1
+	adapter.selected = -1
+	if adapter.manualThread != "" {
+		for i, thread := range adapter.threads {
+			if stringValue(thread["id"]) == adapter.manualThread {
+				adapter.selected = i
+				break
+			}
+		}
+	}
+	if adapter.selected < 0 {
+		adapter.manualThread = ""
+		adapter.selected = max(0, activeThreadIndex(adapter.threads))
 	}
 	adapter.sequence++
 	if len(adapter.threads) == 0 {
+		adapter.cachedTurn = turnHint{}
 		return Snapshot{
 			Type:     "snapshot",
 			Sequence: adapter.sequence,
@@ -121,65 +146,96 @@ func (adapter *Adapter) Snapshot(ctx context.Context) (Snapshot, error) {
 		snapshot.Fast = &telemetry.Fast
 		snapshot.Limits = telemetry.Limits
 	}
+	if snapshot.State == "active" && snapshot.SessionID != "" {
+		updated, _ := integerValue(thread["updatedAt"])
+		// thread/read includes history. Commands always re-read the target before acting.
+		cached := adapter.cachedTurn
+		if cached.thread == snapshot.SessionID && cached.updated == updated && time.Now().Before(cached.expires) {
+			snapshot.TurnID = cached.turn
+		} else {
+			snapshot.TurnID, _ = adapter.currentTurn(ctx, snapshot.SessionID)
+			adapter.cachedTurn = turnHint{snapshot.SessionID, snapshot.TurnID, updated, time.Now().Add(10 * time.Second)}
+		}
+		if snapshot.Approvals == 1 && snapshot.TurnID != "" {
+			snapshot.RequestID = adapter.rpc.ApprovalID(snapshot.SessionID, snapshot.TurnID)
+		}
+	} else {
+		adapter.cachedTurn = turnHint{}
+	}
 	return snapshot, nil
 }
 
 func (adapter *Adapter) Perform(ctx context.Context, action string) error {
 	switch action {
-	case "", "none", "new", "provide_input":
+	case "", "none":
 		return nil
-	case "select_next":
-		if len(adapter.threads) != 0 {
-			adapter.selected = (adapter.selected + 1) % len(adapter.threads)
+	case "select_next", "select_previous":
+		n := len(adapter.threads)
+		if n == 0 {
+			return errTarget
 		}
-		return nil
-	case "select_previous":
-		if len(adapter.threads) != 0 {
-			adapter.selected =
-				(adapter.selected + len(adapter.threads) - 1) % len(adapter.threads)
+		delta := 1
+		if action == "select_previous" {
+			delta = -1
 		}
+		adapter.selected = (adapter.selected + n + delta) % n
+		adapter.manualThread = stringValue(adapter.threads[adapter.selected]["id"])
 		return nil
-	case "approve":
-		return adapter.rpc.RespondToPendingApproval(ctx, true)
-	case "reject":
-		return adapter.rpc.RespondToPendingApproval(ctx, false)
-	case "interrupt":
-		return adapter.interruptSelected(ctx)
 	default:
-		return errors.New("unsupported device action")
+		return errTarget
 	}
 }
 
-func (adapter *Adapter) interruptSelected(ctx context.Context) error {
-	if adapter.selected < 0 || adapter.selected >= len(adapter.threads) {
-		return nil
+func (adapter *Adapter) PerformBound(ctx context.Context, action string, snapshot Snapshot) error {
+	adapter.cachedTurn = turnHint{}
+	id := snapshot.SessionID
+	if id == "" || snapshot.TurnID == "" || adapter.selected < 0 || adapter.selected >= len(adapter.threads) ||
+		stringValue(adapter.threads[adapter.selected]["id"]) != id {
+		return errTarget
 	}
-	threadID := stringValue(adapter.threads[adapter.selected]["id"])
-	if threadID == "" {
-		return nil
-	}
-	result, err := adapter.rpc.Request(ctx, "thread/read", map[string]any{
-		"threadId":     threadID,
-		"includeTurns": true,
-	})
+	turn, err := adapter.currentTurn(ctx, id)
 	if err != nil {
 		return err
 	}
+	if turn != snapshot.TurnID {
+		return errTarget
+	}
+	switch action {
+	case "interrupt":
+		_, err = adapter.rpc.Request(ctx, "turn/interrupt", map[string]any{"threadId": id, "turnId": turn})
+		return err
+	case "approve", "reject":
+		if snapshot.Approvals != 1 || snapshot.RequestID == "" || adapter.rpc.ApprovalID(id, turn) != snapshot.RequestID {
+			return errTarget
+		}
+		return adapter.rpc.Respond(ctx, id, turn, snapshot.RequestID, action == "approve")
+	default:
+		return errTarget
+	}
+}
+
+func (adapter *Adapter) currentTurn(ctx context.Context, threadID string) (string, error) {
+	result, err := adapter.rpc.Request(ctx, "thread/read", map[string]any{"threadId": threadID, "includeTurns": true})
+	if err != nil {
+		return "", err
+	}
 	thread := objectValue(result["thread"])
-	turns := objectSlice(thread["turns"])
-	for index := len(turns) - 1; index >= 0; index-- {
-		if stringValue(turns[index]["status"]) == "inProgress" {
-			turnID := stringValue(turns[index]["id"])
-			if turnID != "" {
-				_, err = adapter.rpc.Request(ctx, "turn/interrupt", map[string]any{
-					"threadId": threadID,
-					"turnId":   turnID,
-				})
-				return err
+	if stringValue(thread["id"]) != threadID {
+		return "", errTarget
+	}
+	id := ""
+	for _, turn := range objectSlice(thread["turns"]) {
+		if stringValue(turn["status"]) == "inProgress" {
+			if id != "" || stringValue(turn["id"]) == "" {
+				return "", errTarget
 			}
+			id = stringValue(turn["id"])
 		}
 	}
-	return nil
+	if id == "" {
+		return "", errTarget
+	}
+	return id, nil
 }
 
 func activeThreadIndex(threads []map[string]any) int {

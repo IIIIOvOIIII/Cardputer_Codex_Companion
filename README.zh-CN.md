@@ -4,11 +4,13 @@
 
 Cardputer Codex Companion 将 [M5Stack Cardputer](https://docs.m5stack.com/zh_CN/core/Cardputer) 变成仅限局域网使用的 Codex 遥控副屏、可编程蓝牙键盘，以及 macOS 可选无线麦克风。
 
-[Launcher 1.3.7l 测试版](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.3.7l) · [Factory 1.3.5](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.3.5) · [固件下载与安装页](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)
+[Launcher 1.5.0l 测试版](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.5.0l) · [Factory 1.5.0](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.5.0) · [固件下载与安装页](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)
 
-**需要保留 M5Launcher 时，请先[选择 Upgrade 或 Fresh](#launcher-137l)**，再把对应文件复制到 SD 卡。Factory 安装会移除 M5Launcher。
+**需要保留 M5Launcher 时，请先[选择 Upgrade 或 Fresh](#launcher-150l)**，再把对应文件复制到 SD 卡。Factory 安装会移除 M5Launcher。
 
 **建议与 [Type4Me](https://github.com/joewongjc/type4me) 联动使用。**
+
+> **1.5.0 与 1.5.0l 是待真机验证的预发布版本。** 请使用上方 GitHub Release 同版本下载，线上安装页可能仍指向稳定版。请同时更新 Agent。旧版 macOS 配置没有证书指纹，需要确认设备身份后运行 `./install.sh install --re-pair` 并允许本地网络访问。修改 PIN 会立即撤销旧 PIN，请重新登录并在每台主机重新配对。审批、中断或拒绝只对匹配的已确认会话生效。详见[验证清单](docs/VALIDATION_150.md)。
 
 ## 项目介绍
 
@@ -43,34 +45,34 @@ Cardputer Codex Companion 将 [M5Stack Cardputer](https://docs.m5stack.com/zh_CN
 | Machine Agent | macOS 14 或更高 | 完整功能 |
 | Machine Agent | Windows 10 22H2 / Windows 11 | Codex 状态/动作及宠物同步 |
 | 蓝牙麦克风 | 仅 macOS | 安装 HAL 与 AudioBridge |
-| Unicode GATT 注入 | 仅 macOS | Windows 1.3.5 暂不提供 |
+| Unicode GATT 注入 | 仅 macOS | Windows 1.5.0 暂不提供 |
 
 ## Cardputer 固件刷入
 
-### Launcher 1.3.7l
+### Launcher 1.5.0l
 
 先在 M5Launcher 3.1.0 打开 **PMan**，查看是否有 Companion 专用的 `assets` 分区，类型应为 `data/SPIFFS`。修改分区前请先备份。
 
 | 设备现状 | 下载 | 在 Launcher 的 SD 菜单中操作 |
 | --- | --- | --- |
-| 已安装 Companion，`assets` 至少有 **1,920 KiB** | [**Upgrade** · 保留数据升级](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin) | 选择原应用的 **Update**，保留宠物和键盘配置。 |
-| 首次安装，**没有** `assets` 分区 | [**Fresh** · 全新安装](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin) | 选择 **Install**。Fresh 会写入首扇区，可能覆盖已有宠物数据。 |
+| 已安装 Companion，`assets` 至少有 **1,920 KiB** | [**Upgrade** · 保留数据升级](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.5.0l/Cardputer-Codex-Companion-1.5.0l-launcher-upgrade.bin) | 选择原应用的 **Update**，保留宠物和键盘配置。 |
+| 首次安装，**没有** `assets` 分区 | [**Fresh** · 全新安装](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.5.0l/Cardputer-Codex-Companion-1.5.0l-launcher-fresh.bin) | 选择 **Install**。Fresh 会写入首扇区，可能覆盖已有宠物数据。 |
 
 **出现 `TOO SMALL` 时请先暂停安装。** 旧版 1.3.5l 可能只分到 448 KiB。Upgrade 会沿用现有分区，无法自动扩容。请先备份完整 Flash，再通过 PMan 将 `assets` 原地扩至 **1,920 KiB**（`0x1E0000`），保持起点不变。如果会移动其他分区、产生重叠，或旧设备的分区缺失、共用、类型不符，请停止写入并核对布局。容量和布局确认无误后，再用 **Upgrade**。
 
-1. 只下载符合设备现状的文件。对照 [1.3.7l-SHA256SUMS](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/1.3.7l-SHA256SUMS) 中的同名条目核验 SHA-256。macOS 可在终端输入 `shasum -a 256`，空格后接下载的文件名。
+1. 只下载符合设备现状的文件。对照 [1.5.0l-SHA256SUMS](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.5.0l/1.5.0l-SHA256SUMS) 中的同名条目核验 SHA-256。macOS 可在终端输入 `shasum -a 256`，空格后接下载的文件名。
 2. 将文件复制到 SD 卡。若没有 **Update** 选项，请把升级包放到新目录，改成上次安装的文件名并保留原文件。避免用旧备份覆盖当前数据。
-3. 重启后在设备状态页核对 **1.3.7l** 和 **STORAGE:READY**。
+3. 重启后在设备状态页核对 **1.5.0l** 和 **STORAGE:READY**。
 
 这两个合并镜像请通过 SD 菜单安装，禁止通过 USB 直接写入。Launcher 2.8.0 仅核对过源码中的容量分配逻辑。详见[真机验证记录](docs/validation/launcher-310-assets-137l.md)。
 
-### Factory 1.3.5
+### Factory 1.5.0
 
 **此操作会移除 M5Launcher**，并重置 Wi-Fi、PIN、键盘配置、宠物、初始化状态和 BLE 配对。请先备份。
 
 最简单的安装方式是在桌面版 Chrome 或 Edge 中打开
 [项目 Web Serial 安装器](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)，
-通过 USB 连接 Cardputer，然后选择 **Install Factory Firmware 1.3.5**。
+通过 USB 连接 Cardputer，然后选择 **Install Factory Firmware 1.5.0**。
 
 命令行刷写需要 Python 3 和
 [esptool](https://docs.espressif.com/projects/esptool/en/latest/esp32s3/installation.html)：
@@ -79,7 +81,7 @@ Cardputer Codex Companion 将 [M5Stack Cardputer](https://docs.m5stack.com/zh_CN
 python3 -m esptool --chip esp32s3 \
   --port /dev/cu.usbmodemXXXX -b 460800 \
   --before default_reset --after hard_reset \
-  write_flash 0x0 Cardputer-Codex-Companion-1.3.5-factory.bin
+  write_flash 0x0 Cardputer-Codex-Companion-1.5.0-factory.bin
 ```
 
 Windows 将串口改为 `COM5` 等实际端口，并使用 `py -m esptool`。Factory
@@ -95,7 +97,7 @@ Windows 将串口改为 `COM5` 等实际端口，并使用 `py -m esptool`。Fac
 python3 -m esptool --chip esp32s3 \
   --port /dev/cu.usbmodemXXXX -b 460800 \
   --before default_reset --after hard_reset \
-  write_flash 0x20000 Cardputer-Codex-Companion-1.3.5-app.bin
+  write_flash 0x20000 Cardputer-Codex-Companion-1.5.0-app.bin
 ```
 
 不要把应用分区镜像写到 `0x0`，也不要对 M5Launcher 或未知分区布局使用
@@ -172,12 +174,12 @@ sudo CardputerCompanion.app/Contents/MacOS/cardputer-companion \
 Windows x64 运行：
 
 ```text
-CardputerCompanion-1.3.5-windows-x64-setup.exe
+CardputerCompanion-1.5.0-windows-x64-setup.exe
 ```
 
 安装器写入 `%LOCALAPPDATA%\CardputerCodexCompanion`，创建当前用户最低权限登录任务，并添加 Pair Device、Status、Doctor 与 Uninstall 菜单。它不安装驱动或系统服务，也不要求管理员权限。
 
-Windows ARM64 解压 `CardputerCompanion-1.3.5-windows-arm64.zip` 后运行：
+Windows ARM64 解压 `CardputerCompanion-1.5.0-windows-arm64.zip` 后运行：
 
 ```text
 cardputer-agent.exe pair
@@ -185,7 +187,7 @@ cardputer-agent.exe status
 cardputer-agent.exe doctor
 ```
 
-PIN 由当前 Windows 用户的 DPAPI 保护。可从“已安装的应用”或开始菜单卸载。Windows 1.3.5 不包含 Unicode GATT 注入和蓝牙麦克风。
+PIN 由当前 Windows 用户的 DPAPI 保护。可从“已安装的应用”或开始菜单卸载。Windows 1.5.0 不包含 Unicode GATT 注入和蓝牙麦克风。
 
 ## Web 与设备操作
 
@@ -224,9 +226,9 @@ ctest --test-dir build/product-host --output-on-failure
 scripts/build_web_assets.py --check
 ```
 
-公共制品包括 Factory 1.3.5 固件、应用升级固件、Launcher 1.3.7l 新装包和升级包、
+公共制品包括 Factory 1.5.0 固件、应用升级固件、Launcher 1.5.0l 新装包和升级包、
 macOS 安装器、Windows x64 安装器、amd64/ARM64 ZIP、Web Serial 安装器和
-`1.3.5-SHA256SUMS`。
+`1.5.0-SHA256SUMS`。
 
 安全与制品边界见 [PUBLIC_RELEASE.md](docs/PUBLIC_RELEASE.md)，Windows 细节见 [WINDOWS_AGENT.md](docs/WINDOWS_AGENT.md)。
 
