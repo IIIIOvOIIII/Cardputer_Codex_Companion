@@ -56,6 +56,16 @@ jobs:
           curl --fail --silent --show-error --location \
             --retry 3 --output "${download_dir}/${factory}" "${asset_url}"
           mkdir -p _site
+          cat > _site/index.html <<'HTML'
+          <!doctype html>
+          <html lang="en">
+          <meta charset="utf-8">
+          <meta name="viewport" content="width=device-width, initial-scale=1">
+          <meta http-equiv="refresh" content="0; url=./web-installer/">
+          <title>Cardputer Codex Companion</title>
+          <a href="./web-installer/">Firmware downloads · 固件下载</a>
+          </html>
+          HTML
           python3 tools/product/stage_web_installer.py \
             --source web-installer \
             --firmware "${download_dir}/${factory}" \

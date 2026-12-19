@@ -4,9 +4,9 @@
 
 Cardputer Codex Companion 将 [M5Stack Cardputer](https://docs.m5stack.com/zh_CN/core/Cardputer) 变成仅限局域网使用的 Codex 遥控副屏、可编程蓝牙键盘，以及 macOS 可选无线麦克风。
 
-Factory **1.3.5** · M5Launcher 构建 **1.3.7l**
+[Launcher 1.3.7l 测试版](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.3.7l) · [Factory 1.3.5](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/tag/v1.3.5) · [固件下载与安装页](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)
 
-**已有 Companion 时使用升级包，调整分区前先备份完整 Flash。**
+**需要保留 M5Launcher 时，请先[选择 Upgrade 或 Fresh](#launcher-137l)**，再把对应文件复制到 SD 卡。Factory 安装会移除 M5Launcher。
 
 **建议与 [Type4Me](https://github.com/joewongjc/type4me) 联动使用。**
 
@@ -47,19 +47,26 @@ Factory **1.3.5** · M5Launcher 构建 **1.3.7l**
 
 ## Cardputer 固件刷入
 
-需要 Cardputer 和可传输数据的 USB-C 线。请先选择一个安装通道：
+### Launcher 1.3.7l
 
-- **Factory 1.3.5（推荐）**：从 `0x0` 写入官方产品分区表。会移除
-  M5Launcher，并重置 Wi-Fi、PIN、键盘 Profile、宠物、初始化状态和 BLE 配对。
-- **Launcher 1.3.7l** 保留 M5Launcher。通过 SD 卡安装，按下表选择新装包或升级包。
+先在 M5Launcher 3.1.0 打开 **PMan**，查看是否有 Companion 专用的 `assets` 分区，类型应为 `data/SPIFFS`。修改分区前请先备份。
 
-先校验发布制品：
+| 设备现状 | 下载 | 在 Launcher 的 SD 菜单中操作 |
+| --- | --- | --- |
+| 已安装 Companion，`assets` 至少有 **1,920 KiB** | [**Upgrade** · 保留数据升级](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin) | 选择原应用的 **Update**，保留宠物和键盘配置。 |
+| 首次安装，**没有** `assets` 分区 | [**Fresh** · 全新安装](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin) | 选择 **Install**。Fresh 会写入首扇区，可能覆盖已有宠物数据。 |
 
-```bash
-shasum -a 256 -c 1.3.5-SHA256SUMS
-```
+**出现 `TOO SMALL` 时请先暂停安装。** 旧版 1.3.5l 可能只分到 448 KiB。Upgrade 会沿用现有分区，无法自动扩容。请先备份完整 Flash，再通过 PMan 将 `assets` 原地扩至 **1,920 KiB**（`0x1E0000`），保持起点不变。如果会移动其他分区、产生重叠，或旧设备的分区缺失、共用、类型不符，请停止写入并核对布局。容量和布局确认无误后，再用 **Upgrade**。
 
-### Factory 1.3.5（推荐）
+1. 只下载符合设备现状的文件。对照 [1.3.7l-SHA256SUMS](https://github.com/IIIIOvOIIII/Cardputer_Codex_Companion/releases/download/v1.3.7l/1.3.7l-SHA256SUMS) 中的同名条目核验 SHA-256。macOS 可在终端输入 `shasum -a 256`，空格后接下载的文件名。
+2. 将文件复制到 SD 卡。若没有 **Update** 选项，请把升级包放到新目录，改成上次安装的文件名并保留原文件。避免用旧备份覆盖当前数据。
+3. 重启后在设备状态页核对 **1.3.7l** 和 **STORAGE:READY**。
+
+这两个合并镜像请通过 SD 菜单安装，禁止通过 USB 直接写入。Launcher 2.8.0 仅核对过源码中的容量分配逻辑。详见[真机验证记录](docs/validation/launcher-310-assets-137l.md)。
+
+### Factory 1.3.5
+
+**此操作会移除 M5Launcher**，并重置 Wi-Fi、PIN、键盘配置、宠物、初始化状态和 BLE 配对。请先备份。
 
 最简单的安装方式是在桌面版 Chrome 或 Edge 中打开
 [项目 Web Serial 安装器](https://iiiiovoiiii.github.io/Cardputer_Codex_Companion/web-installer/)，
@@ -78,26 +85,6 @@ python3 -m esptool --chip esp32s3 \
 Windows 将串口改为 `COM5` 等实际端口，并使用 `py -m esptool`。Factory
 镜像会替换之前的全部 Flash 布局（包括 M5Launcher），并有意保持 Wi-Fi
 配置区域为空。
-
-### Launcher 1.3.7l
-
-执行 `scripts/package_product_firmware.sh --launcher-only` 生成两种安装包。
-请先在 PMan 检查布局。Companion 需要独占名为 `assets` 的 data/SPIFFS 分区，
-容量至少为 1,920 KiB（`0x1e0000`）。
-
-| 当前状态 | SD 卡操作 |
-| --- | --- |
-| 全新安装，没有 `assets` 分区 | 用 Install 安装 `Cardputer-Codex-Companion-1.3.7l-launcher-fresh.bin`。新装包会写入初始化标记，用在已有分区上会损坏首个宠物槽。 |
-| 已安装且容量足够 | 在 M5Launcher 3.1.0 选择 **Update**，使用 `Cardputer-Codex-Companion-1.3.7l-launcher-upgrade.bin`。SD 安装器会跳过空白扇区，复用现有分区。 |
-| 显示 TOO SMALL | 先备份完整 Flash，再通过 PMan 扩大 Companion 的 `assets` 分区。保持起点不变，提交前核对所有分区。若有重叠、其他应用共用或需要移动其他分区，请停止操作。 |
-| 旧设备分区缺失或类型不符 | 先核实分区归属和备份，恢复正确布局后再升级。 |
-
-Launcher 按文件名匹配应用。若没有 Update，在新目录里将升级包改成原安装文件名，
-保留旧包，再选择 **Update**。避免用旧备份覆盖当前数据。重启后在设备上核对版本。
-
-原 1.3.5l 安装包的首扇区全为空白，3.1.0 从 SD 卡新装时只会申请 448 KiB。
-2.8.0 仅核对过源码。其他安装入口处理空扇区的方式可能不同。禁止通过 USB
-直接写入这两种合并镜像。
 
 ### 保留状态的 Factory 更新
 
@@ -219,7 +206,9 @@ Machine Agent 状态。
 
 需要 ESP-IDF 5.5.4、CMake、Python 3.11/`uv`、Swift 6、Go 和 NSIS。
 
-完整公共发布门禁：
+只构建两个 Launcher 安装包时，执行 `scripts/package_product_firmware.sh --launcher-only`。
+
+运行完整公共发布检查。
 
 ```bash
 scripts/verify_product_release.sh
